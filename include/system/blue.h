@@ -1,94 +1,128 @@
 #ifndef BLUETOOTHMANAGER_H
 #define BLUETOOTHMANAGER_H
+// Bluetooth access for the Hyphen mobile app: hold the button, pair with a one-time
+// code, then watch payloads and change settings on site, with or without network.
+// Protocol, pairing and setup are described in docs/bluetooth.md.
 #include <Arduino.h>
-#include <BLEDevice.h>
-#include <BLEServer.h>
-#include <BLEUtils.h>
-#include <BLE2902.h>
-#include "esp_gap_ble_api.h"
-// #include <ESP32Lib.h> // Or use ESP.getEfuseMac() if available
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+#include <esp_timer.h>
+#include <functional>
+
+#include "resources/utils/ble_protocol.h"
 
 class HyphenClass;
-// UUIDs for your BLE service and characteristic.
-// #define SERVICE_UUID "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
-#define CHARACTERISTIC_UUID "beb5483e-36e1-4688-b7f5-ea07361b26a8"
+class BleLink;
 
-// Pin and timing thresholds for the momentary switch.
-#define SWITCH_PIN 34
-#define SHORT_PRESS_THRESHOLD 1000 // ms: short press (enable BLE)
-#define LONG_PRESS_THRESHOLD 2000  // ms: long press (disable BLE)
-// class HyphenClass;
-enum LoggingDetails
-{
-    LOGGING = 'L',
-    CONFIG = 'C',
-    CONFIG_CONFIRMATION = 'Z',
-    PAYLOAD = 'P',
-    LOGGING_PREFIX_WARNING = 'W',
-    LOGGING_PREFIX_ERROR = 'E',
-    FUNCTION = 'F',
-    VARIABLE = 'V',
-};
-
-class MyCharacteristicCallbacks : public BLECharacteristicCallbacks
-{
-private:
-    String cmdBuffer = "";
-    void processCmd();
-    void manageFunction(String, String);
-    HyphenClass *Hyphen;
-
-public:
-    MyCharacteristicCallbacks(HyphenClass *);
-    void onWrite(BLECharacteristic *pCharacteristic) override;
-};
-
-class MyServerCallbacks : public BLEServerCallbacks
-{
-public:
-    void onConnect(BLEServer *pServer) override;
-    void onDisconnect(BLEServer *pServer) override;
-};
+// B_SW on the breakout board. Input-only pin, pulled up on the board, pressed = LOW.
+#ifndef HYPHEN_BLE_BUTTON_PIN
+#define HYPHEN_BLE_BUTTON_PIN 34
+#endif
+#ifndef HYPHEN_BLE_HOLD_MS
+#define HYPHEN_BLE_HOLD_MS 3000
+#endif
+// The stack needs roughly 100 KB of internal memory while it runs. Below this much
+// free memory Bluetooth refuses to start, so that it never takes the network down.
+// The console prints the real figures at every start; adjust it to those.
+#ifndef HYPHEN_BLE_MIN_FREE_HEAP
+#define HYPHEN_BLE_MIN_FREE_HEAP 120000
+#endif
+// Largest free piece of memory that must remain while Bluetooth runs. A reconnect
+// needs 8 KB in one piece and the library doesn't notice when it fails to get it.
+// Checked at the start; the window also closes when half of this is reached.
+#ifndef HYPHEN_BLE_MIN_FREE_BLOCK
+#define HYPHEN_BLE_MIN_FREE_BLOCK 32768
+#endif
+// Print the pairing code on the USB console (for the bench). Follows HYPHEN_DEBUG.
+#ifndef HYPHEN_BLE_PRINT_CODE
+#ifdef HYPHEN_DEBUG
+#define HYPHEN_BLE_PRINT_CODE HYPHEN_DEBUG
+#else
+#define HYPHEN_BLE_PRINT_CODE 1
+#endif
+#endif
+// -D HYPHEN_BLE_FIXED_CODE=123456 pairs with the same code every time. Bench only.
 
 class BluetoothManager
 {
 public:
     BluetoothManager();
-    String generateServiceUUID();
-    // Initializes the Bluetooth manager and attaches the switch interrupt.
-    void init(HyphenClass *);
-    // Call from your main loop to process switch events and BLE tasks.
+
+    // Starts watching the button. Bluetooth itself stays off and uses no memory.
+    void init(HyphenClass *hyphen);
+    // Call from the main loop: answers the requests that touch device state.
     void loop();
 
-    // Logging function: sends string messages to connected BLE clients.
-    void log(const String &message, LoggingDetails prefix);
+    bool isOpen() const { return _open; }
+    void close(); // e.g. before a firmware update, which needs the memory
 
-    // Methods to explicitly enable/disable BLE.
-    void enableBLE();
-    void disableBLE();
-    bool isEnabled();
+    // Every payload handed to the network, delivered or not.
+    void payload(const String &topic, const String &json, bool sent);
+    bool wantsLogs() const { return _watchLogs; }
+    void log(const String &line);
 
-    // New member function to update the device name at runtime.
-    void setDeviceName(const char *newName);
-
-    // ISR handling for the momentary switch.
-    void switchISR();
-    static void IRAM_ATTR staticSwitchISR();
+    // Facts only the device manager knows. `devices` returns a JSON array.
+    void setRecords(int stored, bool radioOff);
+    void provideDevices(std::function<String()> devices) { _devices = devices; }
 
 private:
-    BLEServer *pServer;
-    BLEService *pService;
-    BLECharacteristic *pCharacteristic;
-    bool bleEnabled;
-    bool started = false;
-    HyphenClass *Hyphen;
-    // Variables for momentary switch handling.
-    volatile bool _switchTriggered;
-    volatile bool _switchPressed;
-    volatile unsigned long _pressStart;
+    struct MainRequest
+    {
+        long id;
+        String op;
+        String name;
+        String arg;
+    };
 
-    // Static pointer for ISR access.
-    static BluetoothManager *_instance;
+    static void pollButton(void *self);
+    static void taskEntry(void *self);
+    void openWindow();
+    void run();
+    void handleMessage(const std::string &message);
+    void answer(long id, const String &op, bool on, bool logs);
+    void execute(const MainRequest &request);
+    void refreshStatus();
+    String statusJson();
+    String infoJson();
+    String lastJson();
+    void queueReply(const String &message);
+    void queueEvent(const String &message);
+    void sendMessage(const String &message);
+    void drainQueues();
+    uint32_t pairingCode(const uint8_t *nonce, size_t length);
+    bool offerPairing();
+
+    HyphenClass *_hyphen = nullptr;
+    esp_timer_handle_t _buttonTimer = nullptr;
+    hyphen::ble::HoldButton _button{HYPHEN_BLE_HOLD_MS, 1000};
+    TaskHandle_t _task = nullptr;
+    BleLink *_link = nullptr;
+    hyphen::ble::Session _session;
+    hyphen::ble::Reassembler _incoming{2048};
+
+    volatile bool _open = false;  // window open, stack running
+    volatile bool _ready = false; // a phone is paired
+    volatile bool _closeRequested = false;
+    volatile bool _watchPayloads = false;
+    volatile bool _watchLogs = false;
+
+    QueueHandle_t _outgoing = nullptr; // String*, to the phone
+    QueueHandle_t _requests = nullptr; // MainRequest*, to the main loop
+
+    // Shared between the main loop (writes) and the Bluetooth task (reads).
+    SemaphoreHandle_t _cacheLock = nullptr;
+    String _status; // JSON members without the braces
+    uint32_t _statusMs = 0;
+    String _lastTopic;
+    String _lastPayload;
+    bool _lastSent = false;
+    uint32_t _lastMs = 0;
+
+    volatile int _storedRecords = 0;
+    volatile bool _radioOff = false;
+    std::function<String()> _devices;
 };
 
 #endif // BLUETOOTHMANAGER_H

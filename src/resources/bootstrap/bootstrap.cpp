@@ -427,8 +427,29 @@ DeviceStruct Bootstrap::getDeviceByName(String name, uint16_t size)
         Utils::log("SEARCHING_FOR_REGISTERED_DEVICE", String(dName) + " " + String(device.name) + " " + String(dName == device.name));
         if (dName == device.name)
         {
+            slotInUse[i] = true;
             return device;
         }
+    }
+    // The table never shrinks when a device is removed. The eighth different name
+    // used to be written past its end, over the settings that follow in memory, and
+    // again on every boot. Take over the slot of a device that is gone instead.
+    if (this->deviceMeta.count >= MAX_DEVICES)
+    {
+        const int slot = reusableSlot();
+        if (slot < 0)
+        {
+            // An address without storage: the device runs on its defaults and saves
+            // nothing, instead of sharing the settings of another one.
+            Utils::log("DEVICE_TABLE_FULL", name + " runs with default settings, reboot and add it again");
+            return DeviceStruct{1, size, dName, MAX_U16};
+        }
+        DeviceStruct replaced = {1, size, dName, devices[slot].address};
+        Persist.remove(replaced.address); // the old device's settings don't apply
+        devices[slot] = replaced;
+        slotInUse[slot] = true;
+        Persist.put(deviceMetaAddresses[slot], replaced);
+        return replaced;
     }
     // now build it
     uint16_t next = getNextDeviceAddress();
@@ -436,6 +457,33 @@ DeviceStruct Bootstrap::getDeviceByName(String name, uint16_t size)
     DeviceStruct device = {1, size, dName, next};
     this->addNewDeviceToStructure(device);
     return device;
+}
+
+/**
+ * @private
+ *
+ * reusableSlot
+ *
+ * All configured devices register while booting, so a slot nobody has asked for
+ * since then belongs to a device that was removed. Until booting is done nothing
+ * is reused, because the owner of a slot may simply not have had its turn yet.
+ *
+ * @return int - the slot, -1 if all are in use
+ */
+int Bootstrap::reusableSlot()
+{
+    if (!allRegistered)
+    {
+        return -1;
+    }
+    for (int i = 0; i < MAX_DEVICES; i++)
+    {
+        if (!slotInUse[i] && doesNotExceedsMaxAddressSize(devices[i].address))
+        {
+            return i;
+        }
+    }
+    return -1;
 }
 
 /**
@@ -469,6 +517,7 @@ void Bootstrap::clearDeviceConfigArray()
     {
         DeviceStruct d = {255, 0};
         devices[i] = d;
+        slotInUse[i] = false;
     }
 }
 
@@ -535,6 +584,13 @@ void Bootstrap::processRegistration()
         saveDeviceMetaDetails();
     }
 
+    if (this->deviceMeta.count > MAX_DEVICES)
+    {
+        // written by a version that let the table overflow
+        this->deviceMeta.count = MAX_DEVICES;
+        saveDeviceMetaDetails();
+    }
+
     if (this->deviceMeta.count > 0)
     {
         collectDevices();
@@ -592,6 +648,7 @@ void Bootstrap::addNewDeviceToStructure(DeviceStruct device)
     // now add based on to the next index
     Utils::log("DEVICE_IS_BEING_ADDED", StringFormat("Storing to %hu, At index, %u, With Version %u, And machine name %u", address, deviceMeta.count, device.version, device.name));
     devices[deviceMeta.count] = device;
+    slotInUse[deviceMeta.count] = true;
     Persist.put(address, device);
     this->deviceMeta.count++;
     saveDeviceMetaDetails();
@@ -877,7 +934,7 @@ void Bootstrap::buildSendInterval(int interval)
  */
 EpromStruct Bootstrap::getsavedConfig()
 {
-    EpromStruct values;
+    EpromStruct values = {};
     Persist.get((uint16_t)EPROM_ADDRESS, values);
     if (values.version != 1)
     {

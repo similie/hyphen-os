@@ -10,7 +10,7 @@ Target hardware: ESP32 (`esp32dev`, 16MB flash, PSRAM required), with a SIM7600 
 
 ## Build / flash / monitor
 
-PlatformIO is the only build system (no separate lint or unit-test harness — `test/` contains only a stub README, so "testing" means build + flash + watch the serial console).
+PlatformIO is the only build system. Pure logic has host unit tests (see Testing); everything that touches hardware is checked by build + flash + watching the serial console.
 
 ```bash
 pio run                 # compile
@@ -39,7 +39,7 @@ cd tests-native && pio test -e native      # run all host unit tests
 
 - **Why `tests-native/`:** the firmware `platformio.ini` is gitignored/generated, and `pio test -c <file>` doesn't propagate a custom config across multiple suites. So the native env lives in its own committed project, `tests-native/platformio.ini` (force-un-ignored in `.gitignore`), with `test_dir` pointing back at the shared `test/native/` tree.
 - **Layout:** suites in `test/native/test_*/test_main.cpp`; shims in `test/native/shims/` (Arduino `String`, `millis()` via `test_clock.h`, no-op Log/Ticker/FreeRTOS). CI runs them via `.github/workflows/native-tests.yml`.
-- **What's testable on host:** dependency-free pure logic only. Add such logic as small headers under `src/resources/utils/` and call them from production code. Current units: `timing.h` (rollover-safe `timedOut`/`elapsed`, used by `waitForTrue` et al.) and `aggregation.h` (`median`/`maximum` for sensor/ADC sample reduction). Hardware/network paths (SDI-12, MQTT, modem, persistence) stay on-device.
+- **What's testable on host:** dependency-free pure logic only. Add such logic as small headers under `src/resources/utils/` and call them from production code. Current units: `timing.h` (rollover-safe `timedOut`/`elapsed`, used by `waitForTrue` et al.), `aggregation.h` (`median`/`maximum`), `watchdog_policy.h`, `battery_policy.h` (cell count, percent), `offline_store.h` (what a read from the stored-readings file means), `ota_policy.h` (stalled update, new image on trial), `pin_policy.h` (which GPIOs a device may use), `sensor_math.h`, `ble_protocol.h` and `ble_commands.h`. Hardware/network paths (SDI-12, MQTT, modem, persistence) stay on-device.
 - **On-device / integration** verification (boot with no network, stuck-sensor timeouts, reconnect behavior) is done by flashing a board and watching serial — see `/run` and `/verify`.
 
 ## Configuration is gitignored — start from the example
@@ -53,6 +53,10 @@ cd tests-native && pio test -e native      # run all host unit tests
 - `DEVICE_PUBLIC_ID` — the device's identity on the MQTT network
 - `BOARD_HAS_PSRAM` / `CONFIG_SPIRAM_USE_CAPS_ALLOC` — required; mbedtls is routed to PSRAM
 - `COMPRESSED_PUBLISH` — switches the publish topic and enables payload compression
+- `HYPHEN_DEBUG` — `1` (default) logs to the console and SD card; set `0` for field devices
+- `HYPHEN_BATTERY_CELLS` — `0` (default) detects 1–3 cells in series; set it when the pack is known
+- `FLOW_METER_MAX_HZ` — `12` (default); more pulses per second than this count as noise and are ignored
+- `HYPHEN_BLE_*` — Bluetooth, see `docs/bluetooth.md`
 
 TLS certs must be named **exactly** `src/certs/root-ca.pem`, `device-cert.pem`, `private-key.pem` (optionally `isrgrootx1.pem`); they're embedded into the binary via `board_build.embed_txtfiles`.
 
@@ -91,7 +95,7 @@ DeviceManager  ── owns the device roster, drives read/publish/OTA/low-power
 
 ### System singletons
 
-`include/system/modules.h` declares global hardware/service singletons (defined in `src/system/modules.cpp`), available everywhere: `Watchdog`, `FuelGauge`, `Time`, `Persist`, `Storage` (SD card), `Blue` (Bluetooth config). Other system code under `src/system/`: `ota/` (cloud + local OTA, dual-slot), `security/` (payload IDs, device security), `tcp/`, `time/`, `persistence/` (+ `sd-card`), `wws/` + `resources/utils/wss-rtsp-tunnel.cpp` (WebSocket tunnel for streaming IP-camera/RTSP frames out through the firewall).
+`include/system/modules.h` declares global hardware/service singletons (defined in `src/system/modules.cpp`), available everywhere: `Watchdog`, `FuelGauge`, `Time`, `Persist`, `Storage` (SD card), `Blue` (Bluetooth). Other system code under `src/system/`: `ota/` (cloud + local OTA, dual-slot; a new image stays on trial until it reaches the server, and any reset before that returns to the previous one), `security/` (payload IDs, device security), `tcp/`, `time/`, `persistence/` (+ `sd-card`), `wws/` + `resources/utils/wss-rtsp-tunnel.cpp` (WebSocket tunnel for streaming IP-camera/RTSP frames out through the firewall).
 
 ### SDI-12 sensors (important shared-bus pattern)
 
@@ -99,14 +103,17 @@ Many sensors (soil moisture, water level, all-weather, etc.) talk over **one sha
 
 ## Concurrency, watchdog, and memory model
 
-- **Watchdog** (`src/system/watchdog/`): the ESP32 core-0 task WDT is disabled (`disableCore0WDT()`); instead a custom `Watchdog` pulses an *external hardware* watchdog (GPIO 32). An **always-on dedicated FreeRTOS feeder task** (independent of the main loop) drives the pin, but only while a **liveness heartbeat** is fresh: the main loop calls `Watchdog.loop()` (non-blocking — it just records `millis()`) each iteration. `automatic()` starts the feeder in unconditional "grace" mode for boot; `start()` arms liveness gating. If the main loop wedges past `HYPHEN_WD_LIVENESS_TIMEOUT_MS` (default 30 s) the feeder stops pulsing and the hardware watchdog resets the board — the "never hang" mechanism. Legitimately long main-loop operations (e.g. an OTA download) call `Watchdog.heartbeat()` so honest progress keeps the board alive while a true wedge still resets it. The feed decision is the pure, host-tested `hyphen::watchdog::shouldFeed()` (`src/resources/utils/watchdog_policy.h`).
+- **Watchdog** (`src/system/watchdog/`): the ESP32 core-0 task WDT is disabled (`disableCore0WDT()`); instead a custom `Watchdog` pulses an *external hardware* watchdog (GPIO 32). An **always-on dedicated FreeRTOS feeder task** (independent of the main loop) drives the pin, but only while a **liveness heartbeat** is fresh: the main loop calls `Watchdog.loop()` (non-blocking — it just records `millis()`) each iteration. `automatic()` starts the feeder in unconditional "grace" mode for boot; `start()` arms liveness gating. If the main loop wedges past `HYPHEN_WD_LIVENESS_TIMEOUT_MS` (default 30 s) the feeder stops pulsing and the hardware watchdog resets the board — the "never hang" mechanism. Legitimately long main-loop operations (e.g. an OTA download) call `Watchdog.heartbeat()` so honest progress keeps the board alive while a true wedge still resets it. Calls that block inside the modem can't do that, so they hold a `WatchdogClass::Busy busy(Watchdog);` guard, which allows up to `HYPHEN_WD_NETWORK_ALLOWANCE_MS` (default 5 min). The feed decision is the pure, host-tested `hyphen::watchdog::shouldFeed()` (`src/resources/utils/watchdog_policy.h`).
 - **Threading**: with `HYPHEN_THREADED`, the publisher runs on a dedicated FreeRTOS task (`taskHandle`, ~4KB stack) so network publishes don't block sensor reads.
 - **PSRAM**: PSRAM is required. mbedtls allocations are redirected to PSRAM in `main.cpp` (`mbedtls_platform_set_calloc_free`) before the TLS stacks initialize — needed because cert chains + MQTT buffers exceed internal RAM.
+
+- **Bluetooth** (`src/system/blue/`): off and using no extra memory until the button on GPIO 34 is held for 3 s. `blue.cpp` runs a task on core 0 only while a window is open; `ble-link.cpp` is the only code that touches the radio stack (Bluedroid). Requests that touch device state are queued and run in `Blue.loop()` on the main loop, so drivers need no locking. Protocol and pairing: `docs/bluetooth.md`.
+- **Removed devices are not freed.** Their cloud functions, interrupts and tasks keep pointers to them, so `removeDevice` leaves the object alone and restarts the board 15 s later.
 
 ## Conventions
 
 - Commits follow Conventional Commits (`feat:`, `chore:`, `fix:` …); current firmware version is in `include/version.h` (`BUILD_VERSION`).
-- The base `main.cpp` `DEBUGGER` flag should be set to `false` for field devices.
+- Build field devices with `-D HYPHEN_DEBUG=0`.
 - Adding a sensor = write `Device` subclass in `src/resources/devices/` + register it in `Configurator` (`CURRENT_DEVICES_COUNT`, `devicesAvailable[]`, enum, `pullDeviceType`).
 
 ## Related repos (external)

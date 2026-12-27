@@ -118,6 +118,35 @@ void test_dead_loop_not_fed_even_if_recently_productive() {
   TEST_ASSERT_FALSE(shouldFeed(in));
 }
 
+static FeedInputs busyInputs() {
+  FeedInputs in;
+  in.armed = true;
+  in.livenessTimeoutMs = 30000;
+  in.lastHeartbeat = 1000;
+  in.busySince = 1000;
+  in.busyMaxMs = 300000;
+  return in;
+}
+
+void test_declared_network_wait_is_fed_past_the_liveness_limit() {
+  FeedInputs in = busyInputs();
+  in.now = 1000 + 299999;
+  TEST_ASSERT_TRUE(shouldFeed(in));
+}
+
+void test_network_call_that_never_returns_still_trips_the_dog() {
+  FeedInputs in = busyInputs();
+  in.now = 1000 + 300000;
+  TEST_ASSERT_FALSE(shouldFeed(in));
+}
+
+void test_undeclared_stall_is_not_excused() {
+  FeedInputs in = busyInputs();
+  in.busyMaxMs = 0;
+  in.now = 1000 + 30000;
+  TEST_ASSERT_FALSE(shouldFeed(in));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_grace_mode_always_feeds_even_when_stale);
@@ -132,5 +161,8 @@ int main(int, char**) {
   RUN_TEST(test_unproductive_device_is_not_fed);
   RUN_TEST(test_productivity_disabled_ignores_staleness);
   RUN_TEST(test_dead_loop_not_fed_even_if_recently_productive);
+  RUN_TEST(test_declared_network_wait_is_fed_past_the_liveness_limit);
+  RUN_TEST(test_network_call_that_never_returns_still_trips_the_dog);
+  RUN_TEST(test_undeclared_stall_is_not_excused);
   return UNITY_END();
 }

@@ -68,6 +68,34 @@ void WatchdogClass::heartbeat()
     _lastHeartbeatMs = millis();
 }
 
+uint32_t WatchdogClass::heartbeatAge()
+{
+    return hyphen::timing::elapsed(_lastHeartbeatMs, millis());
+}
+
+WatchdogClass::Busy::Busy(WatchdogClass &dog, uint32_t maxMs)
+    : _dog(dog), _owner(dog._busyMaxMs == 0)
+{
+    if (!_owner)
+    {
+        return;
+    }
+    // order matters: the feeder task reads these without a lock and treats
+    // _busyMaxMs != 0 as "valid"
+    _dog._busySinceMs = millis();
+    _dog._busyMaxMs = maxMs;
+}
+
+WatchdogClass::Busy::~Busy()
+{
+    if (!_owner)
+    {
+        return;
+    }
+    _dog.heartbeat(); // fresh liveness window before the allowance ends
+    _dog._busyMaxMs = 0;
+}
+
 void WatchdogClass::pet()
 {
     _lastHeartbeatMs = millis();
@@ -106,6 +134,8 @@ void WatchdogClass::_taskFunc(void *pv)
         in.livenessTimeoutMs = wd->_livenessTimeoutMs;
         in.lastProductive = wd->_lastProductiveMs;
         in.productivityTimeoutMs = wd->_productivityTimeoutMs;
+        in.busyMaxMs = wd->_busyMaxMs;
+        in.busySince = wd->_busySinceMs;
         if (hyphen::watchdog::shouldFeed(in))
         {
             wd->_pulse();

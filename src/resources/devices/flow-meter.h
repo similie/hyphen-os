@@ -14,6 +14,13 @@
 #define CALIBRATION_DIFFERENCE_DEFAULT 1.91 // 2.7
 #define PARAM_LENGTH_FLOW 2
 
+// Pulses per second from which the input counts as noise from a loose wire and is
+// ignored. With the default calibration 12 Hz is only about 3.7 L/min, so raise it
+// (e.g. -D FLOW_METER_MAX_HZ=250) for a sensor that is meant to see more flow.
+#ifndef FLOW_METER_MAX_HZ
+#define FLOW_METER_MAX_HZ 12
+#endif
+
 struct FlowStruct
 {
     uint8_t version;
@@ -46,8 +53,6 @@ private:
     FlowStruct getProm();
     void setInterrupt();
     void setConfiguration();
-    bool isDisconnected();
-    void pulseCounter();
     static void IRAM_ATTR pulseCounter(void *arg);
     void removeInterrupt();
     void setListeners();
@@ -63,10 +68,12 @@ private:
     double calibrationFactor = CALIBRATION_FACTOR_DEFAULT;
     double calibrationDifference = CALIBRATION_DIFFERENCE_DEFAULT;
     int flowPin = FLOW_PIN_DEFAULT;
-    volatile byte pulseCount;
+    volatile uint32_t pulseCount; // a byte wrapped at 256
+    portMUX_TYPE pulseMux = portMUX_INITIALIZER_UNLOCKED;
+    uint32_t takePulses();
     float flowRate = 0.0;
     unsigned long countIteration = 0;
-    unsigned int flowMilliLitres = 0;
+    float unbookedMilliLitres = 0; // fraction below 1 mL, carried over
     unsigned long currentFlow = 0;
     unsigned long totalMilliLitres = 0;
     unsigned long lastTime = 0;

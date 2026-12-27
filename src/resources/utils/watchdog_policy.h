@@ -44,6 +44,12 @@ struct FeedInputs {
   uint32_t livenessTimeoutMs = 0;
   uint32_t lastProductive = 0;
   uint32_t productivityTimeoutMs = 0;  // 0 => productivity backstop disabled
+  // A declared long operation (see WatchdogClass::Busy). Recovering a modem in
+  // poor coverage blocks the main loop for minutes: each failed connect alone
+  // may take 75 s. Without this the board was power-cycled mid-recovery. The
+  // allowance is bounded, so a call that never returns still trips the dog.
+  uint32_t busySince = 0;
+  uint32_t busyMaxMs = 0;  // 0 => no long operation in progress
 };
 
 inline bool shouldFeed(const FeedInputs &in) {
@@ -54,8 +60,13 @@ inline bool shouldFeed(const FeedInputs &in) {
     }
     return !hyphen::timing::timedOut(in.graceStart, in.now, in.graceMaxMs);
   }
-  // armed: require a fresh main-loop heartbeat...
-  if (hyphen::timing::timedOut(in.lastHeartbeat, in.now, in.livenessTimeoutMs)) {
+  // armed: require a fresh main-loop heartbeat, or a declared long operation
+  // that is still within its allowance...
+  const bool busy =
+      in.busyMaxMs != 0 &&
+      !hyphen::timing::timedOut(in.busySince, in.now, in.busyMaxMs);
+  if (!busy &&
+      hyphen::timing::timedOut(in.lastHeartbeat, in.now, in.livenessTimeoutMs)) {
     return false;
   }
   // ...and, if enabled, recent end-to-end progress

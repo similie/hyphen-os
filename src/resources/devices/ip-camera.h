@@ -67,7 +67,10 @@ private:
     // Backoff (prevents thrash when server is down)
     uint32_t _backoffMs = 1000;
     const uint32_t _backoffMaxMs = 30000;
-    uint32_t _nextAllowedStart = 0;
+    volatile bool _backingOff = false;
+    volatile uint32_t _failedAt = 0;
+    volatile uint32_t _waitMs = 0;
+    void backOff();
 
     // Methods
     void cloudFunctions();

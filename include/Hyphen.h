@@ -7,6 +7,12 @@
 #include <EEPROM.h>
 #include <iostream>
 #include <string>
+#include <list>
+// 0 WiFi preferred, 1 cellular preferred, 2 WiFi only, 3 cellular only. The default
+// lives here so that every file sees it: an undefined macro counts as 0 in #if.
+#ifndef CONNECTION_TYPE
+#define CONNECTION_TYPE 1
+#endif
 #include <map>
 #include <functional>
 #include "timer.h"
@@ -23,6 +29,17 @@ private: // Map to store function names and corresponding std::function objects
     String timeConfigTopic = String(MQTT_TOPIC_BASE) + "Config/" + thisDeviceId + "/Time";
     String timeConfigRequestTopic = String(MQTT_TOPIC_BASE) + "Config/Time";
     bool unsubscribeTimeConfig = false;
+
+    // The library can only read whole ints. Registering a bool by casting its
+    // address made it read three neighbouring bytes as well, so the cloud saw
+    // random numbers. Each bool gets an int copy that process() keeps current.
+    struct BoolVariable
+    {
+        const bool *source;
+        int value;
+    };
+    std::list<BoolVariable> boolVariables; // list: addresses must stay valid
+    void refreshBoolVariables();
 
 public:
     HyphenClass();

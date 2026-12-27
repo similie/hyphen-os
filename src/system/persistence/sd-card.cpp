@@ -54,6 +54,10 @@ uint64_t SDCard::fileSize(const String &path)
         size = file.fileSize(); // <-- SdFat gives us the real size
         file.close();
     }
+    else
+    {
+        noteFailure();
+    }
 
     xSemaphoreGive(spiMutex);
     return size;
@@ -76,12 +80,17 @@ bool SDCard::guardedBegin()
 
 bool SDCard::init()
 {
-    // Called when you want to ensure SD.begin() is called once the card is present
+    // Called before every operation. Once started, the card used to count as
+    // started forever, so pulling it out (or one bus error) left storage dead until
+    // the next reboot. Both cases now lead back through guardedBegin().
+    if (!sdCardPresent())
+    {
+        initialized = false;
+        return false;
+    }
+
     if (initialized)
         return true;
-
-    if (!sdCardPresent())
-        return false;
 
     if (!guardedBegin())
     {
@@ -91,6 +100,15 @@ bool SDCard::init()
 
     initialized = true;
     return true;
+}
+
+void SDCard::noteFailure()
+{
+    if (sd.sdErrorCode() != 0 || !sdCardPresent())
+    {
+        Serial.printf("[SDCard] error 0x%02X, restarting the card on next use\n", (unsigned)sd.sdErrorCode());
+        initialized = false;
+    }
 }
 
 bool SDCard::ready()
@@ -115,6 +133,7 @@ uint32_t SDCard::countLines(const String &path, unsigned long startPos)
         {
             Serial.println("[SDCard] seekSet() failed!");
             file.close();
+            noteFailure();
             xSemaphoreGive(spiMutex);
             return 0;
         }
@@ -131,6 +150,14 @@ uint32_t SDCard::countLines(const String &path, unsigned long startPos)
             }
         }
         file.close();
+        if (n < 0)
+        {
+            noteFailure();
+        }
+    }
+    else
+    {
+        noteFailure();
     }
 
     xSemaphoreGive(spiMutex);
@@ -147,15 +174,37 @@ String SDCard::read(const String &path, unsigned long &startPoint, char terminat
     SdFile file;
     if (file.open(path.c_str(), O_READ) && file.seekSet(startPoint))
     {
-        int c;
-        while ((c = file.read()) >= 0)
+        const unsigned long lineStart = startPoint;
+        int c = 0;
+        size_t scanned = 0;
+        while (scanned < MAX_SCAN && (c = file.read()) >= 0)
         {
             startPoint++;
+            scanned++;
             if (c == terminatingChar)
                 break;
-            result += char(c);
+            // An over-long line can only be damage. Keep moving to its end, but
+            // don't let it eat the heap; the caller drops it as unreadable.
+            if (result.length() < MAX_LINE)
+                result += char(c);
         }
+        // -1 means both "end" and "error". An error in the middle of a line must
+        // not pass half a record on as a whole one.
+        const bool cutShort = c < 0 && startPoint < file.fileSize();
         file.close();
+        if (cutShort)
+        {
+            startPoint = lineStart;
+            result = "";
+        }
+        if (cutShort || scanned == 0)
+        {
+            noteFailure();
+        }
+    }
+    else
+    {
+        noteFailure();
     }
     xSemaphoreGive(spiMutex);
     return result;
@@ -172,7 +221,11 @@ bool SDCard::overwrite(const char *path, const char *newContent)
     if (ok)
     {
         file.print(newContent);
-        file.close();
+        ok = file.close();
+    }
+    if (!ok)
+    {
+        noteFailure();
     }
     xSemaphoreGive(spiMutex);
     return ok;
@@ -188,9 +241,16 @@ uint64_t SDCard::appendln(const String &path, const String &message)
     uint64_t size = 0;
     if (file.open(path.c_str(), O_RDWR | O_CREAT | O_AT_END))
     {
-        file.println(message);
-        size = file.fileSize();
-        file.close();
+        // println reports how much was really written: a full or failing card used
+        // to look like a success, and the reading was gone.
+        const bool written = file.println(message) == message.length() + 2;
+        const uint64_t newSize = file.fileSize();
+        const bool closed = file.close();
+        size = (written && closed) ? newSize : 0;
+    }
+    if (size == 0)
+    {
+        noteFailure();
     }
     xSemaphoreGive(spiMutex);
     return size;

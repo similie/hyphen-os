@@ -57,6 +57,7 @@ String LocalProcessor::getPublishTopic(bool maintenance)
 
 bool LocalProcessor::compressPublish(String topic, String payload)
 {
+    WatchdogClass::Busy busy(Watchdog);
     return Hyphen.compressPublish(topic, payload);
 }
 
@@ -74,12 +75,14 @@ bool LocalProcessor::compressPublish(String topic, String payload)
  */
 bool LocalProcessor::publish(const char *topic, const char *payload)
 {
+    WatchdogClass::Busy busy(Watchdog);
     bool success = Hyphen.publish(topic, payload);
     return success;
 }
 
 bool LocalProcessor::publish(const char *topic, uint8_t *buf, size_t size)
 {
+    WatchdogClass::Busy busy(Watchdog);
     bool success = Hyphen.publish(topic, buf, size);
     return success;
 }
@@ -165,6 +168,9 @@ void LocalProcessor::parseMessage(String data, char *topic)
 void LocalProcessor::loop()
 {
     // #ifndef HYPHEN_THREADED
+    // Reconnects, the 90 s internet check and cloud callbacks all run in here, on
+    // the main loop, and a modem with poor coverage can hold it for minutes.
+    WatchdogClass::Busy busy(Watchdog);
     Hyphen.process();
     // #endif
 }

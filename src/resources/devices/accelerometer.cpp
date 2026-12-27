@@ -1,4 +1,5 @@
 #include "accelerometer.h"
+#include "resources/utils/sensor_math.h"
 #include "device.h"
 #include <Wire.h>
 #include <ArduinoJson.h>
@@ -279,9 +280,9 @@ void Accelerometer::readAccelData(int16_t &x, int16_t &y, int16_t &z)
     uint8_t zl = Wire.read();
     uint8_t zh = Wire.read();
     // The raw data is left-justified 12-bit; shift right by 4 bits.
-    x = (((int16_t)xh << 8) | xl) >> 4;
-    y = (((int16_t)yh << 8) | yl) >> 4;
-    z = (((int16_t)zh << 8) | zl) >> 4;
+    x = hyphen::sensor::signed12(xl, xh);
+    y = hyphen::sensor::signed12(yl, yh);
+    z = hyphen::sensor::signed12(zl, zh);
 }
 
 // Helper: read temperature from the internal sensor.

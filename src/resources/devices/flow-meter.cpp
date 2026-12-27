@@ -1,4 +1,6 @@
 #include "flow-meter.h"
+#include "resources/utils/sensor_math.h"
+#include "resources/utils/timing.h"
 
 FlowMeter::~FlowMeter()
 {
@@ -131,8 +133,9 @@ void FlowMeter::setPin(int pin)
 
 void FlowMeter::configurePin()
 {
-    pinMode(getPin(), INPUT);
-    digitalWrite(getPin(), HIGH);
+    // writing HIGH to an input enables the pull-up on AVR boards, but not here
+    pinMode(getPin(), INPUT_PULLUP);
+    lastTime = millis();
     setInterrupt();
 }
 
@@ -191,80 +194,47 @@ void FlowMeter::setInterrupt()
     attachInterruptArg(getPin(), pulseCounter, this, FALLING);
 }
 
-bool FlowMeter::isDisconnected()
+// Reads and clears the counter in one step. Interrupts stay attached: detaching
+// them for every calculation lost the pulses that arrived meanwhile.
+uint32_t FlowMeter::takePulses()
 {
-    return pulseCount >= 12;
+    portENTER_CRITICAL(&pulseMux);
+    const uint32_t pulses = pulseCount;
+    pulseCount = 0;
+    portEXIT_CRITICAL(&pulseMux);
+    return pulses;
 }
 
 void FlowMeter::processRead()
 {
-
-    if ((millis() - lastTime) > 1000) // Only process counters once per second
+    const uint32_t now = millis();
+    const uint32_t elapsed = hyphen::timing::elapsed(lastTime, now);
+    if (elapsed <= 1000) // Only process counters once per second
     {
-        if (isDisconnected())
-        {
-            lastTime = millis();
-            String append = appendIdentity();
-            Utils::log("FLOW_METER_DISCONNECT", append + " " + String(pulseCount));
-            pulseCount = 0;
-            return;
-        }
+        return;
+    }
+    lastTime = now;
+    const uint32_t pulses = takePulses();
+    const float hz = hyphen::sensor::pulsesPerSecond(pulses, elapsed);
+    if (hz >= FLOW_METER_MAX_HZ)
+    {
+        Utils::log("FLOW_METER_DISCONNECT", appendIdentity() + " " + String(hz) + " Hz, limit " + String(FLOW_METER_MAX_HZ));
+        return;
+    }
 
-        removeInterrupt();
-        // Because this loop may not complete in exactly 1 second intervals we calculate
-        // the number of milliseconds that have passed since the last execution and use
-        // that to scale the output. We also apply the calibrationFactor to scale the output
-        // based on the number of pulses per second per units of measure (litres/minute in
-        // this case) coming from the sensor.
-        float tmp = (1000.0 / (millis() - lastTime)) * pulseCount;
-        countIteration++;
-        Serial.print("ITERATION: ");
-        Serial.print(countIteration); // Print the integer part of the variable
-        Serial.print(" ");
-        Serial.print("\t"); // Print tab space
-
-        Serial.print("PULSE: ");
-        Serial.print(pulseCount); // Print the integer part of the variable
-        Serial.print(" ");
-        Serial.print("\t"); // Print tab space
-
-        Serial.print("TMP: ");
-        Serial.print(tmp); // Print the integer part of the variable
-        Serial.print(" ");
-        Serial.print("\t"); // Print tab space
-
-        // As we have a add operation we need to avoid the positive value when no pulse is found
-        if (tmp > 0)
-        {
-            flowRate = tmp / calibrationFactor + calibrationDifference;
-        }
-        else
-        {
-            flowRate = 0;
-        }
-
-        // Note the time this processing pass was executed. Note that because we've
-        // disabled interrupts the millis() function won't actually be incrementing right
-        // at this point, but it will still return the value it was set to just before
-        // interrupts went away.
-        lastTime = millis();
-        // Divide the flow rate in litres/minute by 60 to determine how many litres have
-        // passed through the sensor in this 1 second interval, then multiply by 1000 to
-        // convert to millilitres.
-        flowMilliLitres = (flowRate / 60) * 1000;
-
-        currentFlow += flowMilliLitres;
-        // Add the millilitres passed in this second to the cumulative total
-        totalMilliLitres += flowMilliLitres;
-
+    countIteration++;
+    // The loop can be held up for many seconds by the network, and those used to be
+    // booked as a single one.
+    const float volume = hyphen::sensor::flowMillilitres(pulses, elapsed, calibrationFactor, calibrationDifference);
+    flowRate = volume * 60.0f / elapsed; // mL per ms -> litres per minute
+    unbookedMilliLitres += volume;
+    const unsigned long whole = (unsigned long)unbookedMilliLitres;
+    unbookedMilliLitres -= whole;
+    currentFlow += whole;
+    totalMilliLitres += whole;
+    if (pulses > 0)
+    {
         print();
-        // this serial print was used to get the FREQUENCY value to calculate the other values.
-        // Serial.print("F: ");
-        // Serial.println(tmp);
-        // Reset the pulse counter so we can start incrementing again
-        pulseCount = 0;
-
-        setInterrupt();
     }
 }
 
@@ -284,7 +254,7 @@ void FlowMeter::removeInterrupt()
  */
 FlowStruct FlowMeter::getProm()
 {
-    FlowStruct prom;
+    FlowStruct prom = {};
     if (saveAddressForFlow == -1)
     {
         return prom;
@@ -482,11 +452,6 @@ void FlowMeter::setDeviceAddress()
  *
  */
 
-void FlowMeter::pulseCounter()
-{
-    pulseCount++;
-}
-
 void IRAM_ATTR FlowMeter::pulseCounter(void *arg)
 {
     FlowMeter *instance = static_cast<FlowMeter *>(arg);
@@ -494,5 +459,7 @@ void IRAM_ATTR FlowMeter::pulseCounter(void *arg)
     {
         return;
     }
-    instance->pulseCounter();
+    portENTER_CRITICAL_ISR(&instance->pulseMux);
+    instance->pulseCount++;
+    portEXIT_CRITICAL_ISR(&instance->pulseMux);
 }

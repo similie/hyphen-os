@@ -1,3 +1,4 @@
+#include "resources/utils/sensor_math.h"
 #include "wl-device.h"
 
 static uint32_t absDiffU32(uint32_t a, uint32_t b)
@@ -231,7 +232,7 @@ uint32_t WlDevice::getReadValue()
         return (uint32_t)analogRead(getPin());
     }
 }
-uint32_t WlDevice::readWL()
+bool WlDevice::readWL(uint32_t &result)
 {
     constexpr size_t targetSamples = 7;    // was 3
     constexpr uint32_t timeoutUs = 200000; // match getReadValue
@@ -265,7 +266,7 @@ uint32_t WlDevice::readWL()
     }
 
     if (count == 0)
-        return 0;
+        return false; // no usable echo
 
     // sort reads[0..count)
     for (size_t i = 0; i < count; i++)
@@ -280,7 +281,8 @@ uint32_t WlDevice::readWL()
     if (!digital)
     {
         double scaled = (double)reads[count / 2] * currentCalibration;
-        return (uint32_t)lround(scaled);
+        result = (uint32_t)lround(scaled);
+        return true;
     }
 
     // ---- Cluster selection for digital pulses ----
@@ -339,7 +341,8 @@ uint32_t WlDevice::readWL()
     Serial.printf("pw_us=%lu cm=%.2f cal=%.10f cluster=%u/%u\n",
                   (unsigned long)pw, cm, currentCalibration, (unsigned)k, (unsigned)count);
 
-    return (uint32_t)lround(cm);
+    result = (uint32_t)lround(cm);
+    return true;
 }
 
 String WlDevice::getParamName(size_t index)
@@ -355,9 +358,12 @@ void WlDevice::publish(JsonObject &writer, uint8_t attempt_count, const String &
     for (size_t i = 0; i < PARAM_LENGTH; i++)
     {
         String param = getParamName(i);
-        int median = utils.getMedian(attempt_count, VALUE_HOLD[i]);
+        // The middle of the valid readings. This used to pick the SMALLEST one, and
+        // since a missed echo was stored as 0, one miss in the whole interval was
+        // published as "water at the sensor".
+        int median = hyphen::sensor::medianOfValid(VALUE_HOLD[i], boots->getMaxVal(), NO_VALUE);
 
-        if (median == 0)
+        if (median == 0 || median == NO_VALUE)
             maintenanceTick++;
 
         writer[utils.stringConvert(param)] = median;
@@ -385,7 +391,12 @@ void WlDevice::init()
 
 void WlDevice::read()
 {
-    uint32_t cm = readWL();
+    uint32_t cm = 0;
+    if (!readWL(cm))
+    {
+        Log.info("WL no echo");
+        return; // nothing stored: a miss is not a distance
+    }
     Serial.printf("WL cm=%d\n", (int)cm);
     Log.info("WL %d", (int)cm);
 

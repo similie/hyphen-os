@@ -60,6 +60,11 @@ public:
         return sdi12.available();
     }
 
+    void clearBuffer()
+    {
+        sdi12.clearBuffer();
+    }
+
     void start()
     {
         if (sdi12.isActive())
@@ -147,6 +152,8 @@ protected:
     String serialMsgStr = "~R0!";
     Utils utils;
     const u_int8_t READ_FAILOVER_ATTEMPTS = 10;
+    static const u_int8_t REPLY_ATTEMPTS = 3;
+    char addressChar();
     u_int8_t readAttempts = 0;
     void parseSerial(String ourReading);
     bool readyRead = false;

@@ -13,49 +13,40 @@ void FuelGaugeClass::init()
     persist.begin("hyphen_power");
     float v = getVCell();
 
-    // 2) infer cell-count
-    uint8_t cells = _detectCellCount(v);
-
-    // 3) build storage key, load or seed the maxVoltage
-    snprintf(_storageKey, sizeof(_storageKey),
-             "maxv_%uS", unsigned(cells));
-    _loadCalibration(cells);
+    // Start from the pack size seen on earlier boots: a nearly empty 3-cell pack
+    // has the same voltage as a full 2-cell one.
+    uint8_t remembered = 0;
+    if (persist.get(CELL_COUNT_KEY, remembered))
+    {
+        _cells.remember(remembered, v);
+    }
+    _detectCellCount(v);
 }
 
+// Pack size for this reading. Loads the matching calibration when it changes.
+// The rules (never fewer cells because the battery is draining) are in
+// battery_policy.h and are host-tested.
 uint8_t FuelGaugeClass::_detectCellCount(float v)
 {
+    const uint8_t cells = _cells.update(v, _maxCellVoltage);
+    if (cells != 0 && cells != _calibratedCells)
+    {
+        Serial.printf("Battery: %u cells in series (%.2f V)\n", (unsigned)cells, v);
+        _calibratedCells = cells;
+        snprintf(_storageKey, sizeof(_storageKey), "maxv_%uS", unsigned(cells));
+        _loadCalibration(cells);
+        uint8_t stored = 0;
+        if (!persist.get(CELL_COUNT_KEY, stored) || stored != cells)
+        {
+            persist.put(CELL_COUNT_KEY, cells);
+        }
+    }
+    return cells;
+}
 
-    // midpoint thresholds: 1.5×4.2=6.3, 2.5×4.2=10.5
-    uint8_t count = 0;
-    if (v < (_maxCellVoltage * 1.5f))
-        count = 1;
-    else if (v < (_maxCellVoltage * 2.5f))
-        count = 2;
-    else
-        count = 3;
-
-    if (_cellCount <= 0 || _cellCount == count)
-    {
-        // if we already have a cell count, return it
-        _cellCount = count;
-        return count;
-    }
-    // we want to make sure we are not detecting random spikes
-    if (_cellCount != count && _countTick < 2)
-    {
-        // if we are still detecting, increment the tick
-        _countTick++;
-        Serial.printf("Detecting cell count: %d (tick %d)\n", count, _countTick);
-        return _cellCount;
-    }
-    else
-    {
-        // if we have detected the cell count, set it
-        _cellCount = count;
-        Serial.printf("Detected cell count: %d\n", _cellCount);
-        _countTick = 0; // reset the tick
-        return count;
-    }
+bool FuelGaugeClass::batteryPresent()
+{
+    return hyphen::battery::plausible(getVCell());
 }
 
 float FuelGaugeClass::getSimulatedMaxVoltage(uint8_t cellCount)
@@ -193,25 +184,15 @@ float FuelGaugeClass::normalizePercentage(float pct)
 // retaining for legacy use Battery supported
 float FuelGaugeClass::getNormalizedSoC()
 {
-    // 1) read pack voltage
-    float cellV = getVCell();
-    uint8_t cells = _detectCellCount(cellV);
-    _updateCalibration(cellV, cells);
-    float floorV = cells * _minCellVoltage;
-    float ceilV = cells * _maxCellVoltage;
-    float delta = ceilV - _maxVoltage;
-    // we are attempting to normalize the pack voltage
-    float floorVAdj = floorV - abs(delta);
-    float span = _maxVoltage - floorVAdj;
-    Serial.printf("getNormalizedSoC: packV=%.2f, floorV=%.2f, delta=%.2f, maxV=%.2f span=%.2f, cells=%d\n", cellV, floorV, delta, _maxVoltage, span, cells);
-    if (span <= 0)
-        return 0.0f;
-
-    float pct = 100 - (((_maxVoltage - cellV) / span) * 100.0f);
-    if (pct < 0)
-        pct = 0;
-    if (pct > 100)
-        pct = 100;
+    float packV = getVCell();
+    if (!hyphen::battery::plausible(packV))
+    {
+        return 0.0f; // gauge missing; callers that act on this ask batteryPresent()
+    }
+    uint8_t cells = _detectCellCount(packV);
+    _updateCalibration(packV, cells);
+    float pct = hyphen::battery::percent(packV, _maxVoltage, cells, _minCellVoltage, _maxCellVoltage);
+    Serial.printf("getNormalizedSoC: packV=%.2f, maxV=%.2f, cells=%u, pct=%.1f\n", packV, _maxVoltage, (unsigned)cells, pct);
 
     return normalizePercentage(pct);
 }

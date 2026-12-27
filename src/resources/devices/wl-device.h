@@ -74,7 +74,7 @@ private:
     // reading
     uint32_t readPulseUs(uint32_t timeoutUs);
     uint32_t getReadValue();
-    uint32_t readWL();
+    bool readWL(uint32_t &result); // false when no usable echo came back
 
     // cloud setters
     int setDigitalCloud(String read);

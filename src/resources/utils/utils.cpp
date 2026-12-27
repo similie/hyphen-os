@@ -1,4 +1,5 @@
 #include "utils.h"
+#include "resources/utils/sensor_math.h"
 
 static bool debugValue = false;
 
@@ -238,14 +239,21 @@ void Utils::log(String event, String message)
      * For devices we deploy, we can shutdown this logging attribute
      * Value is found under bootstrap.h
      */
-    if (!debugValue)
+    const bool overBluetooth = Blue.wantsLogs();
+    if (!debugValue && !overBluetooth)
     {
         return;
     }
     String log = getTimePadding() + " [SIMILIE] " + Utils::removeNewLine(event) + ": " + Utils::removeNewLine(message);
-    Serial.println(log);
-    storage.log(log);
-    Blue.log(log, LoggingDetails::LOGGING);
+    if (debugValue)
+    {
+        Serial.println(log);
+        storage.log(log);
+    }
+    if (overBluetooth)
+    {
+        Blue.log(log);
+    }
 }
 
 PayloadStore Utils::storage;
@@ -309,7 +317,8 @@ unsigned long Utils::machineName(String name, bool unique)
  */
 void Utils::machineNameDirect(String name, byte *save)
 {
-    name.getBytes(save, name.length() + 1);
+    // `save` is DEVICE_BYTE_BUFFER_SIZE long; a longer name used to run past it
+    name.getBytes(save, DEVICE_BYTE_BUFFER_SIZE);
 }
 
 /**
@@ -509,6 +518,7 @@ String Utils::removeSensorIdFromPayload(String ourReading)
         if ((c == '+' || c == '-') && !progress)
         {
             progress = true;
+            value += String(c); // keep it: a negative first value lost its sign
             continue;
         }
         else if (!progress)
@@ -721,37 +731,8 @@ bool Utils::connected()
  */
 float Utils::getSum(float values[], size_t MAX)
 {
-    int sum = 0;
-    const int THRESHOLD_VAL = 100;
-    const int DIVISOR = 100;
-    const int THRESHOLD = DIVISOR * THRESHOLD_VAL;
-    bool hasValue = false;
-    size_t MIN = 0;
-    size_t last = 0;
-    for (size_t i = MIN; i < MAX; i++)
-    {
-        if (values[i] == NO_VALUE)
-        {
-            continue;
-        }
-        int val = (int)((float)values[i] * DIVISOR);
-        // this might offer a buffer
-        int delta = val - last;
-        if (abs(delta) > THRESHOLD)
-        {
-            continue;
-        }
-        last = val;
-        hasValue = true;
-        sum += val;
-    }
-
-    if (!hasValue)
-    {
-        return NO_VALUE;
-    }
-
-    return (float)sum / DIVISOR;
+    const float MAX_STEP = 100.0f; // a larger jump between readings is a glitch
+    return hyphen::sensor::sumOfValid(values, MAX, NO_VALUE, MAX_STEP);
 }
 
 /**
