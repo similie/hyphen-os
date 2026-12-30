@@ -50,7 +50,21 @@ void BluetoothManager::init(HyphenClass *hyphen)
 void BluetoothManager::pollButton(void *self)
 {
     auto *blue = static_cast<BluetoothManager *>(self);
-    if (!blue->_button.update(digitalRead(HYPHEN_BLE_BUTTON_PIN) == LOW, millis()))
+    hyphen::ble::HoldButton &button = blue->_button;
+    const bool before = button.pressed();
+    const bool held = button.update(digitalRead(HYPHEN_BLE_BUTTON_PIN) == LOW, millis());
+    if (button.pressed() != before && !button.ignored())
+    {
+        if (button.pressed())
+        {
+            Serial.printf("[BLE] button pressed, hold it for %u seconds\n", (unsigned)(HYPHEN_BLE_HOLD_MS / 1000));
+        }
+        else if (button.heldMs() < HYPHEN_BLE_HOLD_MS)
+        {
+            Serial.printf("[BLE] button let go after %u ms, too early\n", (unsigned)button.heldMs());
+        }
+    }
+    if (!held)
     {
         return;
     }

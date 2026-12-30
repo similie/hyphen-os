@@ -8,7 +8,9 @@ or with a phone.**
 
 ## Using it
 
-1. Hold the button on GPIO 34 (`B_SW`) for 3 seconds. Bluetooth is off until then.
+1. Hold the button on GPIO 34 (`B_SW`) for 3 seconds. Bluetooth is off until then. The console
+   says when the button is pressed and when it was let go too early. Before a new press, let go
+   for a second.
 2. The device advertises as `Hyphen xxxxxx` (last six characters of its device ID).
 3. Connect and enter the six-digit code. The app works it out (below); on the bench it
    is printed on the USB console.

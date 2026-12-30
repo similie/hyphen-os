@@ -117,49 +117,74 @@ class Fragmenter {
 // Reports one "held" event per press. The pin must first be seen released for
 // `armMs`: GPIO 34 has no internal pull-up, so on a board without the button
 // circuit it can sit low forever, and that must never switch Bluetooth on.
+//
+// Often it is a wire held by hand. A contact that slips for less than
+// `kSettleMs` doesn't end a press, but one that slips again and again does: that
+// is a pin with nothing connected to it.
 class HoldButton {
  public:
+  static constexpr uint32_t kSettleMs = 200;
+  static constexpr uint8_t kMaxSlips = 3;
+
   HoldButton(uint32_t holdMs, uint32_t armMs) : holdMs_(holdMs), armMs_(armMs) {}
 
-  bool update(bool pressed, uint32_t now) {
-    if (!started_ || pressed != pressed_) {
+  bool update(bool low, uint32_t now) {
+    if (!started_) {
       started_ = true;
-      if (pressed && !armed_) {
-        // pressed before a clean release was seen: ignore this press
-        ignore_ = true;
-      } else if (pressed) {
-        ignore_ = false;
-      }
-      pressed_ = pressed;
-      since_ = now;
-      fired_ = false;
-      if (pressed) {
-        armed_ = false;
-      }
+      pressed_ = low_ = ignore_ = low;
+      since_ = lowSince_ = now;
       return false;
     }
+    if (low != low_) {
+      low_ = low;
+      lowSince_ = now;
+      if (pressed_ && !low && ++slips_ > kMaxSlips) {
+        ignore_ = true;
+      }
+    }
+    if (low_ != pressed_ && timing::timedOut(lowSince_, now, kSettleMs)) {
+      pressed_ = low_;
+      heldMs_ = timing::elapsed(since_, lowSince_);
+      since_ = lowSince_;
+      fired_ = false;
+      if (pressed_) {
+        ignore_ = !armed_;
+        armed_ = false;
+        slips_ = 0;
+      }
+    }
     if (!pressed_) {
-      if (timing::timedOut(since_, now, armMs_)) {
+      if (!low_ && timing::timedOut(since_, now, armMs_)) {
         armed_ = true;
       }
       return false;
     }
-    if (!ignore_ && !fired_ && timing::timedOut(since_, now, holdMs_)) {
+    if (low_ && !ignore_ && !fired_ && timing::timedOut(since_, now, holdMs_)) {
       fired_ = true;
       return true;
     }
     return false;
   }
 
+  bool pressed() const { return pressed_; }
+  // The press doesn't count: no clean release before it, or a bad contact.
+  bool ignored() const { return ignore_; }
+  // How long the last press was, once it is over.
+  uint32_t heldMs() const { return heldMs_; }
+
  private:
   uint32_t holdMs_;
   uint32_t armMs_;
   bool started_ = false;
+  bool low_ = false;
   bool pressed_ = false;
   bool armed_ = false;
   bool ignore_ = false;
   bool fired_ = false;
+  uint8_t slips_ = 0;
   uint32_t since_ = 0;
+  uint32_t lowSince_ = 0;
+  uint32_t heldMs_ = 0;
 };
 
 // ---------------------------------------------------------------- session ---

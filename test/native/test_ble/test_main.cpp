@@ -98,6 +98,40 @@ void test_noisy_pin_never_fires() {
   TEST_ASSERT_EQUAL_INT(0, fired);
 }
 
+void test_a_slipping_contact_still_counts() {
+  HoldButton b(3000, 1000);
+  holdFor(b, false, 0, 2000);
+  int fired = 0;
+  for (uint32_t t = 2050; t < 5500; t += 50) {
+    const bool slip = t == 3000 || t == 4000 || t == 4050 || t == 4100;
+    fired += b.update(!slip, t);
+  }
+  TEST_ASSERT_EQUAL_INT(1, fired);
+}
+
+void test_a_real_release_starts_again() {
+  HoldButton b(3000, 1000);
+  holdFor(b, false, 0, 2000);
+  TEST_ASSERT_EQUAL_INT(0, holdFor(b, true, 2050, 1500));
+  TEST_ASSERT_TRUE(b.pressed());
+  holdFor(b, false, 3600, 1500);
+  TEST_ASSERT_FALSE(b.pressed());
+  TEST_ASSERT_UINT32_WITHIN(60, 1550, b.heldMs());
+  TEST_ASSERT_EQUAL_INT(1, holdFor(b, true, 5150, 3300));
+}
+
+void test_a_pin_with_nothing_on_it_never_fires() {
+  // It slips at least once every 700 ms, so more than three times in a press.
+  for (uint32_t period = 2; period <= 14; period++) {
+    HoldButton b(3000, 1000);
+    int fired = holdFor(b, false, 0, 2000);
+    for (uint32_t i = 0; i < 6000; i++) {
+      fired += b.update(i % period != 0, 2050 + i * 50);
+    }
+    TEST_ASSERT_EQUAL_INT(0, fired);
+  }
+}
+
 // ---- session
 void test_window_closes_when_nobody_connects() {
   Session s;
@@ -253,6 +287,9 @@ int main(int, char **) {
   RUN_TEST(test_short_press_does_nothing);
   RUN_TEST(test_pin_stuck_low_from_boot_never_fires);
   RUN_TEST(test_noisy_pin_never_fires);
+  RUN_TEST(test_a_slipping_contact_still_counts);
+  RUN_TEST(test_a_real_release_starts_again);
+  RUN_TEST(test_a_pin_with_nothing_on_it_never_fires);
   RUN_TEST(test_window_closes_when_nobody_connects);
   RUN_TEST(test_unpaired_phone_is_dropped);
   RUN_TEST(test_reconnecting_stranger_cannot_extend_the_window);
