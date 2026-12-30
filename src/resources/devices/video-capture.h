@@ -21,7 +21,7 @@ struct VideoCaptureStruct
 class VideoCapture : public Device
 {
 private:
-    VideoCaptureStruct config;
+    VideoCaptureStruct config = {};
     uint16_t eepromAddress = 0;
     Relay relay = Relay(ON_BOARD_RELAY_PIN, false);
     Adafruit_VC0706 cam = Adafruit_VC0706(&Serial1);
@@ -53,6 +53,7 @@ private:
     void writeClose();
     void writeHead();
     uint16_t writeBuffer();
+    static const uint32_t TRANSFER_TIMEOUT_MS = 60000;
     void disconnect();
     bool snapPhoto();
     bool takeShot();

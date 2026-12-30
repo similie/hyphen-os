@@ -1,4 +1,5 @@
 #include "configurator.h"
+#include "resources/utils/pin_policy.h"
 
 /**
  * Deconstructor
@@ -192,6 +193,62 @@ int Configurator::parseIdentity(String value)
 }
 
 /**
+ * @public
+ *
+ * refusal
+ *
+ * Device strings come from the cloud and are stored, so a wrong one repeats on
+ * every boot. This stops those that would crash the board or cut off its modem or
+ * watchdog; pin rules are in pin_policy.h.
+ *
+ * @param String configurationStore[] - the parsed device string
+ * @param bool adding - true for a new device, false when restoring at boot
+ *
+ * @return const char * - the reason, nullptr if the device is fine
+ */
+const char *Configurator::refusal(String configurationStore[], bool adding)
+{
+    const String identity = configurationStore[DEVICE_IDENTITY_INDEX];
+    const String pinText = configurationStore[DEVICE_PIN_INDEX];
+    const bool hasPin = !pinText.equals("");
+    const bool hasIdentity = !identity.equals("");
+
+    switch (getEnumIndex(configurationStore[DEVICE_NAME_INDEX]))
+    {
+    case gps_device:
+        return "the driver writes to the modem's serial port and reports nothing";
+    case video_capture:
+#if CONNECTION_TYPE == 1 || CONNECTION_TYPE == 3
+        return "the camera uses the modem's serial port";
+#else
+        return nullptr;
+#endif
+    case rain_gauge:
+        return adding ? "the driver never counts tips, it would always report 0" : nullptr;
+    case flow_meter:
+        if (!hasPin)
+        {
+            return adding ? "a pin is required: flow_meter:<id>:<pin>" : nullptr;
+        }
+        return hyphen::pins::allowed(parseIdentity(pinText), false, adding) ? nullptr : "pin not available";
+    case sonic_sensor:
+        if (!hasPin && !hasIdentity)
+        {
+            return nullptr; // driver default
+        }
+        return hyphen::pins::allowed(parseIdentity(hasPin ? pinText : identity), false, adding) ? nullptr : "pin not available";
+    case relay:
+        if (!hasPin && !hasIdentity)
+        {
+            return "a pin is required: relay:<pin>"; // the default, GPIO 7, is a flash pin
+        }
+        return hyphen::pins::allowed(parseIdentity(hasPin ? pinText : identity), true, adding) ? nullptr : "pin not available";
+    default:
+        return nullptr;
+    }
+}
+
+/**
  * @private
  *
  * pullDeviceType
@@ -210,6 +267,13 @@ Device *Configurator::pullDeviceType(String configurationStore[], Bootstrap *boo
 
     if (index == -1 || noIdentity(configurationStore, index))
     {
+        return NULL;
+    }
+
+    const char *reason = refusal(configurationStore, false);
+    if (reason != nullptr)
+    {
+        Utils::log("DEVICE_REFUSED " + configurationStore[DEVICE_NAME_INDEX], reason);
         return NULL;
     }
 

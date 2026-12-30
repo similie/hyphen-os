@@ -1,4 +1,5 @@
 #include "sdi-12.h"
+#include "resources/utils/sensor_math.h"
 
 /**
  * @description
@@ -270,6 +271,9 @@ bool SDI12Device::isConnected()
 String SDI12Device::getWire(String content)
 {
     Serial.println("Sending SDI-12 command: " + content);
+    // Drop what is left of a late reply or line noise. It used to be glued to the
+    // front of this answer and shifted every value by a column.
+    manager.clearBuffer();
     manager.sendCommand(content);
     delay(SDI12_WAIT_READ); // wait a while for a response
     return readSDI();
@@ -284,6 +288,10 @@ String SDI12Device::readSDI()
         {
             char c = manager.read();
             response += String(c);
+        }
+        if (response.endsWith("\n"))
+        {
+            break; // complete, no need to wait the full half second
         }
         delay(50);
     }
@@ -309,9 +317,35 @@ void SDI12Device::readWire()
     }
     readAttempt = 0;
     // Serial.printf("Reading wire for %s with cmd %s\n", name().c_str(), getCmd().c_str());
-    String response = getWire(getCmd());
-    Utils::log("SDI12_RESPONSE", response);
-    parseSerial(response);
+    // One bad poll loses the whole interval, since each sensor is asked only once
+    // per publish. So check the answer and ask again if it is damaged.
+    for (u_int8_t attempt = 1; attempt <= REPLY_ATTEMPTS; attempt++)
+    {
+        String response = getWire(getCmd());
+        Utils::log("SDI12_RESPONSE", response);
+        if (hyphen::sensor::sdi12ReplyOk(response.c_str(), addressChar()))
+        {
+            return parseSerial(response);
+        }
+        Utils::log("SDI12_BAD_REPLY", name() + " attempt " + String(attempt));
+    }
+    // nothing stored: the values are published as NO_VALUE and count as failed
+}
+
+/**
+ * @private
+ *
+ * addressChar
+ *
+ * The address the sensor must answer with. SDI-12 addresses are one character, so
+ * identities above 9 can't be checked.
+ *
+ * @return char - 0 if unknown
+ */
+char SDI12Device::addressChar()
+{
+    const int address = hasSerialIdentity() ? sendIdentity : 0;
+    return address <= 9 ? (char)('0' + address) : 0;
 }
 
 /**

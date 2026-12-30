@@ -24,4 +24,7 @@ public:
     static const char *getCaCertificate();
     // Helper: SHA256(message) then sign.
     static bool signSha256ToBase64(const String &message, String &outSigB64);
+    // Digest behind the Bluetooth pairing code. Command Center holds the same device
+    // key, so it can work out the code too. Defined in docs/bluetooth.md.
+    static bool bluetoothCodeDigest(const String &deviceId, const uint8_t *nonce, size_t nonceLen, uint8_t out[32]);
 };

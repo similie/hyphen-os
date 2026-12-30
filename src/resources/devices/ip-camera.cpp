@@ -1,5 +1,6 @@
 #include "ip-camera.h"
 #include "Hyphen.h"
+#include "resources/utils/timing.h"
 
 // ---------- ctor/dtor ----------
 IPCamera::IPCamera()
@@ -73,7 +74,7 @@ void IPCamera::setOffsetValue()
 bool IPCamera::readySend()
 {
     _offsetCount++;
-    const uint8_t o = (uint8_t)(_offset <= 0 ? 1 : _offset);
+    const uint8_t o = (uint8_t)((_offset < 1 || _offset > 255) ? 1 : _offset);
     return (_offsetCount % o) == 0;
 }
 
@@ -115,7 +116,7 @@ void IPCamera::init()
 int IPCamera::setOffsetMultiple(String value)
 {
     const int val = Utils::parseCloudFunctionInteger(value, name());
-    if (val <= 0)
+    if (val < 1 || val > 255) // stored in 8 bits
         return 0;
 
     _offset = val;
@@ -137,8 +138,15 @@ void IPCamera::enqueueSnap(uint32_t timeoutMs, bool forced, const String &payloa
     if (!_q)
         return;
 
-    const uint32_t now = millis();
-    if (now < _nextAllowedStart)
+    // Camera and server connection share one modem socket, so a snapshot can't work
+    // over cellular; trying it froze the main loop until the watchdog fired.
+    if (Hyphen.hyConnect().getConnectionClass() != ConnectionClass::WIFI)
+    {
+        Utils::log("IPCAM_SKIPPED", "snapshots need WiFi");
+        return;
+    }
+
+    if (_backingOff && !hyphen::timing::timedOut(_failedAt, millis(), _waitMs))
     {
         // still backing off (server down / repeated fails)
         return;
@@ -210,6 +218,14 @@ void IPCamera::taskThunk(void *arg)
     ((IPCamera *)arg)->taskMain();
 }
 
+void IPCamera::backOff()
+{
+    _waitMs = _backoffMs;
+    _failedAt = millis();
+    _backingOff = true;
+    _backoffMs = min(_backoffMs * 2, _backoffMaxMs);
+}
+
 void IPCamera::taskMain()
 {
     for (;;)
@@ -237,8 +253,7 @@ void IPCamera::taskMain()
         if (!started)
         {
             // backoff on immediate connect failure
-            _nextAllowedStart = millis() + _backoffMs;
-            _backoffMs = (_backoffMs < _backoffMaxMs) ? min(_backoffMs * 2, _backoffMaxMs) : _backoffMaxMs;
+            backOff();
             Utils::log("IPCAM_SNAP_FAIL", String(_tunnel.lastError()));
             continue;
         }
@@ -258,13 +273,12 @@ void IPCamera::taskMain()
         if (ok)
         {
             _backoffMs = 1000;
-            _nextAllowedStart = 0;
+            _backingOff = false;
             Utils::log("IPCAM_SNAP_OK", "done");
         }
         else
         {
-            _nextAllowedStart = millis() + _backoffMs;
-            _backoffMs = (_backoffMs < _backoffMaxMs) ? min(_backoffMs * 2, _backoffMaxMs) : _backoffMaxMs;
+            backOff();
             Utils::log("IPCAM_SNAP_FAIL", String(_tunnel.lastError()));
         }
     }

@@ -1,4 +1,6 @@
 #include "system/ota.h"
+#include "resources/utils/ota_policy.h"
+#include <esp_ota_ops.h>
 
 OTAUpdate::OTAUpdate()
 {
@@ -9,20 +11,81 @@ void OTAUpdate::setup()
     Hyphen.function("otaUpdate", &OTAUpdate::onUpdateMessage, this);
 }
 
+// See ota_policy.h. The core would normally approve every image at boot;
+// verifyRollbackLater() in main.cpp hands the decision to us.
+void OTAUpdate::judgeNewImage()
+{
+    if (!trialChecked)
+    {
+        trialChecked = true;
+        esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+        onTrial = esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+                  state == ESP_OTA_IMG_PENDING_VERIFY;
+        if (onTrial)
+        {
+            Utils::log(UTILS_LOG_TAG, "New firmware on trial until it reaches the server");
+        }
+    }
+
+    switch (hyphen::ota::judge(onTrial, onTrial && Hyphen.ready(), millis(), HYPHEN_OTA_TRIAL_MS))
+    {
+    case hyphen::ota::Trial::CONFIRM:
+        esp_ota_mark_app_valid_cancel_rollback();
+        onTrial = false;
+        Utils::log(UTILS_LOG_TAG, "New firmware reached the server and is now permanent");
+        break;
+    case hyphen::ota::Trial::ROLL_BACK:
+        Utils::log(UTILS_LOG_TAG, "New firmware never got online, returning to the previous one");
+        onTrial = false;                                 // only reached if the call below fails
+        esp_ota_mark_app_invalid_rollback_and_reboot(); // does not return on success
+        break;
+    case hyphen::ota::Trial::NOTHING:
+        break;
+    }
+}
+
+// After an update the first connection reports how it went. The build ID alone
+// can't tell: after a rollback the OLD firmware finds it and used to report
+// "complete". So the partition that was written is stored as well.
+void OTAUpdate::reportLastUpdate()
+{
+    char buildBuffer[BUILD_ID_MAX_LEN] = {0};
+    if (!Persist.get(PERSISTENCE_KEY, buildBuffer) || buildBuffer[0] == '\0')
+    {
+        return;
+    }
+    WrittenBuild written = {};
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    const bool rolledBack = Persist.get(PARTITION_KEY, written) && running != nullptr &&
+                            strncmp(written.build, buildBuffer, BUILD_ID_MAX_LEN) == 0 &&
+                            written.address != running->address;
+    Utils::log(UTILS_LOG_TAG, StringFormat("🔄 Last build ID: %s%s\n", buildBuffer, rolledBack ? " was rolled back" : " applied"));
+    if (rolledBack)
+    {
+        Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":500,\"error\":\"Rolled back\",\"build\":\"" + String(buildBuffer) + "\"}");
+    }
+    else
+    {
+        Hyphen.publish(ackTopic, "{\"status\":\"complete\",\"build\":\"" + String(buildBuffer) + "\"}");
+    }
+    char empty[BUILD_ID_MAX_LEN] = {0};
+    Persist.put(PERSISTENCE_KEY, empty);
+}
+
+bool OTAUpdate::stalled()
+{
+    return otaRunning && hyphen::ota::stalled(otaStartedMs, otaProgressMs, millis(),
+                                              HYPHEN_OTA_NO_PROGRESS_MS, HYPHEN_OTA_TOTAL_MS);
+}
+
 void OTAUpdate::loop()
 {
+    judgeNewImage();
 
     if (!persistenceInitialized && Hyphen.ready())
     {
         persistenceInitialized = true;
-        char buildBuffer[BUILD_ID_MAX_LEN] = {0};
-        if (Persist.get(PERSISTENCE_KEY, buildBuffer) && buildBuffer[0] != '\0')
-        {
-            Utils::log(UTILS_LOG_TAG, StringFormat("🔄 Last applied build ID: %s\n", buildBuffer));
-            Hyphen.publish(ackTopic, "{\"status\":\"complete\",\"build\":\"" + String(buildBuffer) + "\"}");
-            char empty[BUILD_ID_MAX_LEN] = {0};
-            Persist.put(PERSISTENCE_KEY, empty);
-        }
+        reportLastUpdate();
     }
     if (!updateReady)
         return;
@@ -30,6 +93,12 @@ void OTAUpdate::loop()
     // avoid hammering in case of repeat failures
     if (millis() - lastAttempt < retryInterval)
         return;
+    // Bluetooth leaves too little memory for the update task, so it goes first.
+    if (Blue.isOpen())
+    {
+        Blue.close();
+        return;
+    }
     lastAttempt = millis();
     startOtaTask();
 }
@@ -179,7 +248,7 @@ void OTAUpdate::startOtaTask()
 {
     updateReady = false; // we are consuming this trigger now
 
-    xTaskCreatePinnedToCore(
+    const BaseType_t created = xTaskCreatePinnedToCore(
         [](void *param)
         {
             OTAUpdate *self = static_cast<OTAUpdate *>(param);
@@ -193,6 +262,20 @@ void OTAUpdate::startOtaTask()
         NULL,
         1 // APP CPU core
     );
+    if (created == pdPASS)
+    {
+        failedStarts = 0;
+        return;
+    }
+    // Used to be ignored: the update was gone without a word.
+    if (++failedStarts < MAX_FAILED_STARTS)
+    {
+        Utils::log(UTILS_LOG_TAG, "Not enough memory to start the update, trying again");
+        updateReady = true;
+        return;
+    }
+    failedStarts = 0;
+    Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":500,\"error\":\"Not enough memory\"}");
 }
 
 bool OTAUpdate::isAllowedHost(const char *host)
@@ -243,6 +326,8 @@ void OTAUpdate::downloadAndUpdate(const char *host, const char *firmwareUrl, con
 {
     Hyphen.publish(ackTopic, "{\"status\":\"started\"}");
 
+    otaStartedMs = millis();
+    otaProgressMs = otaStartedMs;
     otaRunning = true;
     bool maintainConn = maintainConnection();
     if (!maintainConn)
@@ -334,8 +419,13 @@ void OTAUpdate::downloadAndUpdate(const char *host, const char *firmwareUrl, con
             int len = client.readBytes(buff, BUFF_SIZE);
             if (len > 0)
             {
-                Update.write(buff, len);
+                if (Update.write(buff, len) != (size_t)len)
+                {
+                    Utils::log(UTILS_LOG_TAG, "Flash write failed, stopping");
+                    break; // Update.end() below reports the failure
+                }
                 written += len;
+                otaProgressMs = millis();
 
                 if (written - lastProgressBytes >= (64 * 1024))
                 {
@@ -378,8 +468,16 @@ void OTAUpdate::downloadAndUpdate(const char *host, const char *firmwareUrl, con
             Hyphen.publish(ackTopic, "{\"status\":\"rebooting\"}");
         }
         char buildBuffer[BUILD_ID_MAX_LEN] = {0};
-        strncpy(buildBuffer, buildid, BUILD_ID_MAX_LEN - 1);
+        strncpy(buildBuffer, buildid ? buildid : "unknown", BUILD_ID_MAX_LEN - 1);
         Persist.put(PERSISTENCE_KEY, buildBuffer);
+        const esp_partition_t *next = esp_ota_get_boot_partition();
+        if (next != nullptr)
+        {
+            WrittenBuild written = {};
+            memcpy(written.build, buildBuffer, BUILD_ID_MAX_LEN);
+            written.address = next->address;
+            Persist.put(PARTITION_KEY, written);
+        }
 
         coreDelay(1000);
         Hyphen.reset();

@@ -208,7 +208,13 @@ void WssRtspTunnel::stop(SecureClient &tls, Client &cam)
 
     camStop(cam);
     _wss.disconnect(tls);
-    // do not overwrite _state here
+    // DONE and ERROR stay as they are. Anything else means we were stopped halfway:
+    // left as "tunneling", the next snapshot was skipped as already running.
+    if (!finished())
+    {
+        setError("snapshot_timeout");
+        _state = State::IDLE;
+    }
 }
 
 void WssRtspTunnel::loop(SecureClient &tls, Client &cam)

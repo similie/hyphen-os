@@ -52,6 +52,15 @@ public:
     bool exists(const String &path);
 
 private:
+    // Call after a failed operation while holding the SPI mutex: if the card
+    // reported an error, the next init() starts it again from scratch.
+    void noteFailure();
+
+    // Longest stored line that is kept, and how far one read() may scan for the
+    // end of a line before giving up (damaged file).
+    static const size_t MAX_LINE = 16384;
+    static const size_t MAX_SCAN = 65536;
+
     // Internal helper to lock SPI and call sd.begin()
     bool guardedBegin();
 

@@ -20,6 +20,19 @@
  *
  */
 #define BUILD_ID_MAX_LEN 64
+
+// Give up on an update that makes no progress for this long...
+#ifndef HYPHEN_OTA_NO_PROGRESS_MS
+#define HYPHEN_OTA_NO_PROGRESS_MS 300000UL // 5 min
+#endif
+// ...or takes this long altogether.
+#ifndef HYPHEN_OTA_TOTAL_MS
+#define HYPHEN_OTA_TOTAL_MS 3600000UL // 1 h
+#endif
+// A new image that has not reached the server by then is rolled back.
+#ifndef HYPHEN_OTA_TRIAL_MS
+#define HYPHEN_OTA_TRIAL_MS 3600000UL // 1 h
+#endif
 // extern const uint8_t _binary_src_certs_isrgrootx1_pem_start[] asm("_binary_src_certs_isrgrootx1_pem_start");
 // extern const uint8_t _binary_src_certs_isrgrootx1_pem_end[] asm("_binary_src_certs_isrgrootx1_pem_end");
 // Externs for your embedded certs
@@ -171,9 +184,31 @@ public:
     bool updating();
     bool isAllowedHost(const char *host);
     bool maintainConnection();
+    // True when a running update hangs. The main loop then restarts the device;
+    // the old image is still the active one.
+    bool stalled();
+    // Running a new image that has not reached the server yet. Every restart now
+    // returns to the previous image, so optional ones have to wait.
+    bool trialRunning() const { return onTrial; }
 
 private:
     volatile bool otaRunning = false;
+    volatile uint32_t otaStartedMs = 0;
+    volatile uint32_t otaProgressMs = 0;
+    bool trialChecked = false; // image state read since boot
+    bool onTrial = false;      // running a new image that is not confirmed yet
+    void judgeNewImage();
+    void reportLastUpdate();
+    // Where a build was written. Carries the build ID as well, because an older
+    // release in between leaves this record behind when it updates.
+    struct WrittenBuild
+    {
+        char build[BUILD_ID_MAX_LEN];
+        uint32_t address;
+    };
+    const char *PARTITION_KEY = "last_build_part"; // NVS keys: 15 characters max
+    uint8_t failedStarts = 0;
+    const uint8_t MAX_FAILED_STARTS = 5;
     void startOtaTask();
     const char *PERSISTENCE_KEY = "last_build_id";
     String UTILS_LOG_TAG = "OTAUpdate";

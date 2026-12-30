@@ -1,4 +1,5 @@
 #include "store.h"
+#include "resources/utils/offline_store.h"
 
 PayloadStore::PayloadStore()
 {
@@ -21,47 +22,13 @@ void PayloadStore::resetStorageFile()
     {
         return;
     }
-    setPopPosition(0);
-    Storage.overwrite(storeFile.c_str(), "");
-}
-
-String *PayloadStore::pop(uint8_t size)
-{
-    String *result = new String[size];
-    unsigned long position = getPopPosition();
-
-    Serial.println("Pop position: " + String(position));
-    for (uint8_t i = 0; i < size; i++)
+    // Only start again from 0 if the file really was emptied. On a card that can
+    // still be read but no longer written, the whole history would otherwise be
+    // sent again and again.
+    if (Storage.overwrite(storeFile.c_str(), ""))
     {
-        result[i] = "";
-        if (!Storage.sdCardPresent())
-        {
-            continue;
-        }
-
-        String value = Storage.read(storeFile, position, '\n');
-        // here we have an empty value, we can break the loop.
-        if (position == 0 && value.isEmpty())
-        {
-            break;
-            // we are at the end of file, we need to reset i
-        }
-        else if (value.isEmpty())
-        {
-            position = 0;
-            resetStorageFile();
-            break;
-        }
-
-        result[i] = value;
+        setPopPosition(0);
     }
-    Serial.println("Pop result POSITION: " + String(position));
-    if (position > 0)
-    {
-        setPopPosition(position);
-    }
-
-    return result;
 }
 
 unsigned long PayloadStore::getPopPosition()
@@ -100,29 +67,14 @@ bool PayloadStore::setPopPosition(unsigned long position)
 String PayloadStore::setStale(String payload)
 {
     JsonDocument doc;
-    deserializeJson(doc, payload);
+    if (deserializeJson(doc, payload) || !doc.is<JsonObject>())
+    {
+        return ""; // damaged on the card
+    }
     doc["stale"] = true;
     String newPayload;
     serializeJson(doc, newPayload);
     return newPayload;
-}
-
-void PayloadStore::addBackOntoStore(uint8_t startIndex, String *result, uint8_t size)
-{
-
-    for (uint8_t i = startIndex; i < size; i++)
-    {
-        if (result[i].isEmpty())
-        {
-            break;
-        }
-        Log.errorln("Adding back onto store: %s", result[i].c_str());
-        uint32_t addPosition = Storage.appendln(storeFile, sanitize(result[i]));
-        if (addPosition == 0)
-        {
-            break;
-        }
-    }
 }
 
 uint32_t PayloadStore::countEntries()
@@ -218,60 +170,85 @@ uint32_t PayloadStore::log(String message)
     return current;
 }
 
-uint8_t PayloadStore::popOfflineCollection(uint8_t size, unsigned long delay)
+void PayloadStore::rejectRecord(const String &line, const char *why)
 {
-    String *result = pop(size);
-    uint8_t count = 0;
-    for (uint8_t i = 0; i < size; i++)
+    Serial.printf("Offline record can't be sent (%s), moved to %s\n", why, rejectFile.c_str());
+    if (line.length() > 0 && Storage.fileSize(rejectFile) < MAX_LOG_SIZE)
     {
-        coreDelay(delay);
-        if (result[i].isEmpty())
-        {
-            break;
-        }
+        Storage.appendln(rejectFile, sanitize(line));
+    }
+}
 
-        String topic = result[i].substring(0, result[i].indexOf("|"));
-        String payload = result[i].substring(result[i].indexOf("|") + 1);
-        String send = setStale(payload);
-        if (send.isEmpty())
-        {
-            continue;
-        }
-        Serial.printf("Topic: %s \n", topic.c_str());
-        Serial.println("Sending offline payload: " + send);
-        if (
+/**
+ * Sends the oldest stored record.
+ *
+ * The read position moves on only AFTER the record was delivered. The old code
+ * saved the position first and appended a failed record to the end again, so a
+ * power cut in between lost it, and one that could never be sent went round for
+ * ever while the file grew. If the power fails between sending and saving, the
+ * record goes out twice; its __id identifies the duplicate.
+ */
+PayloadStore::Pop PayloadStore::popOneOffline()
+{
+    if (!Storage.sdCardPresent())
+    {
+        return Pop::READ_ERROR;
+    }
+
+    const unsigned long before = getPopPosition();
+    unsigned long after = before;
+    const String line = sanitize(Storage.read(storeFile, after, '\n'));
+    const uint64_t size = Storage.fileSize(storeFile);
+
+    switch (hyphen::store::classifyRead(line.length(), before, after, size))
+    {
+    case hyphen::store::ReadOutcome::DRAINED:
+        resetStorageFile();
+        return Pop::EMPTY;
+    case hyphen::store::ReadOutcome::WRONG_FILE:
+        // another card was inserted: begin at its start, erase nothing
+        setPopPosition(0);
+        return Pop::KEPT;
+    case hyphen::store::ReadOutcome::READ_ERROR:
+        // An empty or missing file also ends up here, with position 0. A size above
+        // 0 means there are records and only the read failed.
+        return (before == 0 && size == 0 && Storage.ready()) ? Pop::EMPTY : Pop::READ_ERROR;
+    case hyphen::store::ReadOutcome::RECORD:
+        break;
+    }
+
+    const int separator = hyphen::store::separatorIndex(line.c_str());
+    if (separator < 0)
+    {
+        rejectRecord(line, "damaged line");
+        setPopPosition(after);
+        return Pop::DISCARDED;
+    }
+
+    const String topic = line.substring(0, separator);
+    const String payload = setStale(line.substring(separator + 1));
+    if (payload.isEmpty())
+    {
+        rejectRecord(line, "not JSON");
+        setPopPosition(after);
+        return Pop::DISCARDED;
+    }
+
+    bool sent = false;
+    {
+        WatchdogClass::Busy busy(Watchdog);
 #ifdef COMPRESSED_PUBLISH
-            Hyphen.compressPublish(sanitize(topic), setStale(payload))
+        sent = Hyphen.compressPublish(topic, payload);
 #else
-            Hyphen.publish(sanitize(topic), setStale(payload))
+        sent = Hyphen.publish(topic, payload);
 #endif
-        )
-        {
-            Serial.println("Offline payload sent successfully");
-            count++;
-        }
-        else
-        {
-            Serial.println("Failed to send offline payload");
-            break;
-        }
     }
-    Serial.println("Count: " + String(count) + " / " + String(size));
-    if (count < size)
+    if (!sent)
     {
-        addBackOntoStore(count, result, size);
+        Serial.println("Failed to send offline payload, keeping it");
+        return Pop::KEPT;
     }
-
-    delete[] result; // Deallocate the array
-    return count;
-}
-
-uint8_t PayloadStore::popOneOffline()
-{
-    return popOfflineCollection(1, 10);
-}
-
-uint8_t PayloadStore::popOfflineCollection()
-{
-    return popOfflineCollection(MAX_PAYLOADS, 1000);
+    setPopPosition(after);
+    Serial.println("Offline payload sent successfully");
+    return Pop::SENT;
 }

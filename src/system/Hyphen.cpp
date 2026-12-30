@@ -1,17 +1,22 @@
 #include "Hyphen.h"
 
-#ifndef CONNECTION_TYPE
-#define CONNECTION_TYPE ConnectionType::CELLULAR_PREFERRED
-#endif
-
 constexpr ConnectionType CONNECTION_TYPE_VALUE =
     static_cast<ConnectionType>(CONNECTION_TYPE);
 
 HyphenClass::HyphenClass() : hyphen(CONNECTION_TYPE_VALUE)
 {
 }
+void HyphenClass::refreshBoolVariables()
+{
+    for (auto &entry : boolVariables)
+    {
+        entry.value = *entry.source ? 1 : 0;
+    }
+}
+
 void HyphenClass::process()
 {
+    refreshBoolVariables();
 
     if (unsubscribeTimeConfig)
     {
@@ -92,7 +97,8 @@ void HyphenClass::variable(const char *name, unsigned long *variable)
 }
 void HyphenClass::variable(const char *name, bool *variable)
 {
-    return hyphen.variable(name, (int *)variable);
+    boolVariables.push_back({variable, *variable ? 1 : 0});
+    return hyphen.variable(name, &boolVariables.back().value);
 }
 void HyphenClass::variable(String name, int *variable)
 {
@@ -126,7 +132,7 @@ void HyphenClass::variable(String name, long *variable)
 }
 void HyphenClass::variable(String name, bool *variable)
 {
-    return hyphen.variable(name.c_str(), (int *)variable);
+    return this->variable(name.c_str(), variable);
 }
 void HyphenClass::function(const char *name, std::function<int(const std::string &)> func)
 {

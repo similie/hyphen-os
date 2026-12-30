@@ -26,6 +26,14 @@
 #ifndef HYPHEN_WD_LIVENESS_TIMEOUT_MS
 #define HYPHEN_WD_LIVENESS_TIMEOUT_MS 30000 // tolerate the longest legit main-loop op
 #endif
+// How long ONE declared network operation (WatchdogClass::Busy) may block the main
+// loop. A failed modem connect takes 75 s and recovery makes several in a row, so
+// the 30 s limit above cut the power in the middle of an ordinary recovery. Past
+// this limit the operation counts as hung and the board is power-cycled, modem
+// included.
+#ifndef HYPHEN_WD_NETWORK_ALLOWANCE_MS
+#define HYPHEN_WD_NETWORK_ALLOWANCE_MS 300000UL // 5 min
+#endif
 // Max unconditional feeding during boot before a live main loop is required —
 // backstops a bootstrap that hangs before start() arms gating. Must exceed the
 // longest legitimate boot (init() is bounded, so this is generous).
@@ -63,6 +71,8 @@ private:
     volatile bool _armed = false;
     volatile uint32_t _lastHeartbeatMs = 0;
     volatile uint32_t _lastProductiveMs = 0;
+    volatile uint32_t _busySinceMs = 0;
+    volatile uint32_t _busyMaxMs = 0; // 0 = no declared operation
     uint32_t _graceStartMs = 0;
     uint32_t _livenessTimeoutMs = HYPHEN_WD_LIVENESS_TIMEOUT_MS;
     uint32_t _bootGraceMs = HYPHEN_WD_BOOT_GRACE_MS;
@@ -77,4 +87,21 @@ public:
     void loop();       // record a main-loop heartbeat
     void heartbeat();  // alias of loop() for long-running sections
     void productive(); // record end-to-end progress (call on a successful publish)
+    uint32_t heartbeatAge(); // ms since the main loop was last seen alive
+
+    // Scope guard around a blocking network call made ON THE MAIN LOOP:
+    //     WatchdogClass::Busy busy(Watchdog);
+    // Nested guards are harmless, the outermost one sets the clock.
+    class Busy
+    {
+    public:
+        explicit Busy(WatchdogClass &dog, uint32_t maxMs = HYPHEN_WD_NETWORK_ALLOWANCE_MS);
+        ~Busy();
+        Busy(const Busy &) = delete;
+        Busy &operator=(const Busy &) = delete;
+
+    private:
+        WatchdogClass &_dog;
+        bool _owner;
+    };
 };

@@ -36,6 +36,7 @@
 #define DEVICES_ALREADY_INSTANTIATED -1
 #define DEVICES_AT_MAX -2
 #define DEVICES_VIOLATES_RULES -3
+#define DEVICES_RESTART_PENDING -4 // a device was just removed, try again after the restart
 
 #ifndef AUTO_LOW_POWER_MODE_INTERVAL
 #define AUTO_LOW_POWER_MODE_INTERVAL 20
@@ -52,6 +53,13 @@ private:
     bool publishBusy = false;
     bool readBusy = false;
     bool rebootEvent = false;
+    // Restart a while after devices were removed; see removeDevice()
+    bool cleanupPending = false;
+    uint32_t cleanupRequestedMs = 0;
+    const uint32_t CLEANUP_DELAY_MS = 15000;
+    void scheduleCleanupReboot();
+    uint8_t offlineReadErrors = 0;
+    const uint8_t MAX_OFFLINE_READ_ERRORS = 20;
     int lowPowerMode = 0;
     bool lowPowerModeSet = false;
     bool powerSaveMode = false;

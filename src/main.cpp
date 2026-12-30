@@ -13,12 +13,25 @@
 #ifdef HYPHEN_STRESS_TEST
 #include "resources/utils/stress.h"
 #endif
-#define DEBUGGER true // set to false for field devices
+// Verbose console logging. Turn it off for field devices with -D HYPHEN_DEBUG=0;
+// the log can still be followed over Bluetooth.
+#ifndef HYPHEN_DEBUG
+#define HYPHEN_DEBUG 1
+#endif
+#define DEBUGGER (HYPHEN_DEBUG != 0)
 LocalProcessor processor;
 DeviceManager manager(&processor, DEBUGGER);
 #ifdef HYPHEN_STRESS_TEST
 StressHarness Stress;
 #endif
+// The Arduino core marks every new firmware image as good the moment it boots,
+// which defeats the bootloader's rollback. Returning true leaves that decision to
+// OTAUpdate, which confirms an image only after it has reached the server.
+extern "C" bool verifyRollbackLater()
+{
+  return true;
+}
+
 extern "C" void *esp_mbedtls_my_calloc(size_t nelem, size_t elsize)
 {
   return heap_caps_calloc(nelem, elsize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

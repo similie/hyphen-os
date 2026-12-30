@@ -56,6 +56,9 @@ public:
     Configurator();
     int getEnumIndex(String value);
     bool violatesOccurrences(String value, int occrances);
+    // Why this device must not run on this board, or nullptr if it may.
+    // `adding` applies the stricter rules for devices that are new.
+    const char *refusal(String configurationStore[], bool adding);
     void loadConfigurationStorage(String payload, String configurationStore[], size_t size);
     Device *addDevice(String payload, Bootstrap *boots);
     bool removeDevice(String payload);

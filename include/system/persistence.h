@@ -20,6 +20,7 @@ public:
     bool put(uint16_t key, const T &value);
     template <typename T>
     bool get(uint16_t key, T &value);
+    void remove(uint16_t key);
     void clear();
 
 private:
@@ -45,19 +46,12 @@ template <typename T>
 bool Persistence::get(const char *key, T &value)
 {
     openPreferences();
-    size_t dataSize = sizeof(T);
-    Serial.printf("get %s is key %d \n", key, preferences.isKey(key));
-    if (!preferences.isKey(key))
-    {
-        return false; // Key not found
-    }
-    if (preferences.getBytesLength(key) != dataSize)
-    {
-        return false; // Size mismatch
-    }
-    size_t readSize = preferences.getBytes(key, &value, dataSize);
+    const size_t dataSize = sizeof(T);
+    // A missing key or a different size (older struct) leaves `value` untouched.
+    const bool usable = preferences.isKey(key) && preferences.getBytesLength(key) == dataSize;
+    const bool ok = usable && preferences.getBytes(key, &value, dataSize) == dataSize;
     closePreferences();
-    return (readSize == dataSize);
+    return ok;
 }
 
 template <typename T>

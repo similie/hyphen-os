@@ -74,6 +74,9 @@ private:
 
     DeviceMetaStruct deviceMeta;
     DeviceStruct devices[MAX_DEVICES];
+    bool slotInUse[MAX_DEVICES] = {false}; // asked for by a device since boot
+    bool allRegistered = false;            // boot-time registration has finished
+    int reusableSlot();
     DeviceStruct getDeviceByName(String, uint16_t);
     void saveDeviceMetaDetails();
     uint16_t getNextDeviceAddress();
@@ -113,6 +116,9 @@ public:
     String getProcessorName();
     bool doesNotExceedsMaxAddressSize(uint16_t);
     void strapDevices(String *);
+    void registrationDone() { allRegistered = true; }
+    // Can another device store settings?
+    bool hasSettingsSlot() { return deviceMeta.count < MAX_DEVICES || reusableSlot() >= 0; }
     void storeDevice(String, int);
     void clearDeviceConfigArray();
     void haultPublication();

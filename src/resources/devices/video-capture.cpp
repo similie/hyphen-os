@@ -41,8 +41,16 @@ VideoCapture::VideoCapture()
 void VideoCapture::publish(JsonObject &writer, uint8_t attempt_count, const String &payloadId)
 {
 
+    // The camera shares Serial1 with the modem. A WiFi-preferred build can be on
+    // cellular right now, and starting the camera would cut that connection.
+    if (Hyphen.hyConnect().getConnectionClass() != ConnectionClass::WIFI)
+    {
+        return;
+    }
+
     if (readySend())
     {
+        WatchdogClass::Busy busy(Watchdog); // slow serial camera plus upload
         takeShot();
         offsetCount = 0;
     }
@@ -193,7 +201,9 @@ size_t VideoCapture::buffSize()
 bool VideoCapture::readySend()
 {
     offsetCount++;
-    return offsetCount % (u_int8_t)offset == 0;
+    // 0 (from flash, or 256 cut to 8 bits) crashed the board on every publish
+    const u_int8_t every = (offset < 1 || offset > 255) ? 1 : (u_int8_t)offset;
+    return offsetCount % every == 0;
 }
 
 char *VideoCapture::getVersion()
@@ -370,12 +380,23 @@ uint16_t VideoCapture::writeBuffer()
     uint16_t jpglen = cam.frameLength();
     uint16_t frameLength = jpglen;
     byte wCount = 0; // For counting # of writes
+    const uint32_t started = millis();
     while (jpglen > 0)
     {
+        if (!isConnected() || millis() - started > TRANSFER_TIMEOUT_MS)
+        {
+            Utils::log("CAMERA_TRANSFER_ABORTED", String(jpglen) + " bytes left");
+            return 0;
+        }
         // read 32 bytes at a time;
         uint8_t *buffer;
         uint8_t bytesToRead = min((uint16_t)32, jpglen); // change 32 to 64 for a speedup but may not work with all setups!
         buffer = cam.readPicture(bytesToRead);
+        if (buffer == nullptr) // the camera returns nothing after a short pause
+        {
+            Utils::log("CAMERA_READ_FAILED", String(jpglen) + " bytes left");
+            return 0;
+        }
         sendBuffer(buffer, bytesToRead);
         if (++wCount >= 64)
         { // Every 2K, give a little feedback so it doesn't appear locked up
@@ -425,7 +446,7 @@ int VideoCapture::setOffsetMultiple(String value)
 {
     int val = Utils::parseCloudFunctionInteger(value, name());
 
-    if (val == 0)
+    if (val < 1 || val > 255) // stored in 8 bits
     {
         return 0;
     }

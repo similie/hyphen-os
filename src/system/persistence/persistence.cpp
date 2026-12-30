@@ -45,6 +45,17 @@ void Persistence::clear()
     closePreferences();
 }
 
+void Persistence::remove(uint16_t key)
+{
+    String keyStr = persistanceAddressBase + keyToString(key);
+    openPreferences();
+    if (preferences.isKey(keyStr.c_str()))
+    {
+        preferences.remove(keyStr.c_str());
+    }
+    closePreferences();
+}
+
 String Persistence::keyToString(uint16_t key)
 {
     return String(key);

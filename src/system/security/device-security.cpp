@@ -1,4 +1,5 @@
 #include "system/device-security.h"
+#include "resources/utils/ble_protocol.h"
 
 static String base64UrlEncode_(const uint8_t *data, size_t len)
 {
@@ -224,4 +225,27 @@ bool DeviceSecurity::signToBase64(const String &message, String &outSigB64)
 {
     // For clarity: this signs SHA-256(message) (recommended).
     return signSha256ToBase64(message, outSigB64);
+}
+
+bool DeviceSecurity::bluetoothCodeDigest(const String &deviceId, const uint8_t *nonce, size_t nonceLen, uint8_t out[32])
+{
+    const char *pem = (const char *)_binary_src_certs_private_key_pem_start;
+    const size_t pemLen = (size_t)(_binary_src_certs_private_key_pem_end - _binary_src_certs_private_key_pem_start);
+    std::string secret = hyphen::ble::pemBody(pem, pemLen);
+    if (secret.empty())
+    {
+        return false;
+    }
+
+    // Two steps, so that Command Center can give the app this device's Bluetooth
+    // key without ever handing out the private key itself.
+    const mbedtls_md_info_t *sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    const String label = "hyphen-ble-v1:" + deviceId;
+    uint8_t bleKey[32];
+    const bool ok = mbedtls_md_hmac(sha256, (const unsigned char *)secret.data(), secret.size(),
+                                    (const unsigned char *)label.c_str(), label.length(), bleKey) == 0 &&
+                    mbedtls_md_hmac(sha256, bleKey, sizeof(bleKey), nonce, nonceLen, out) == 0;
+    memset(&secret[0], 0, secret.size());
+    memset(bleKey, 0, sizeof(bleKey));
+    return ok;
 }

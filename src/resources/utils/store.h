@@ -24,10 +24,20 @@ private:
     unsigned long getPopPosition();
     bool setPopPosition(unsigned long);
     String setStale(String);
-    void addBackOntoStore(uint8_t, String *, uint8_t);
-    uint8_t popOfflineCollection(uint8_t, unsigned long);
+    // Records that can never be sent are moved here instead of being retried for
+    // ever, so nothing is silently thrown away.
+    const String rejectFile = "rejected.txt";
+    void rejectRecord(const String &line, const char *why);
 
 public:
+    enum class Pop
+    {
+        SENT,       // one record delivered
+        DISCARDED,  // one unusable record moved out of the way
+        KEPT,       // could not be sent now, still first in the queue
+        EMPTY,      // nothing left
+        READ_ERROR, // the card did not answer; the queue is untouched
+    };
     PayloadStore();
     void spawnFlushTask();
     bool push(String, String);
@@ -39,10 +49,8 @@ public:
         return s;
     };
     uint32_t log(String);
-    uint8_t popOneOffline();
+    Pop popOneOffline();
     uint32_t countEntries();
-    String *pop(uint8_t);
-    uint8_t popOfflineCollection();
 };
 
 #endif

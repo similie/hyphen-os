@@ -78,10 +78,17 @@ bool DeviceManager::recommendRadioSilence(unsigned int attempts)
 }
 void DeviceManager::recommendMaintenance()
 {
+    if (ota.trialRunning())
+    {
+        // A new image has one hour to get online. Switching the radio off, or
+        // restarting, would send a good one back just because coverage is poor.
+        return;
+    }
     unsigned int attempts = Hyphen.connectionAttempts();
     if (recommendRadioSilence(attempts))
     {
-        storedRecords = 0;
+        // storedRecords is left alone: zeroing it here meant that everything
+        // stored during the outage stayed on the card until the next reboot.
         Utils::log("Entering Low Power Mode for Radio Silence", String(LOW_POWER_MODE_CHECK_INTERVAL));
         powerSaveMode = true;
         return radioDown(LOW_POWER_MODE_CHECK_INTERVAL);
@@ -136,6 +143,17 @@ void DeviceManager::init()
     // in the serial console
 
     Blue.init(&Hyphen);
+    Blue.provideDevices([this]()
+                        {
+        JsonDocument doc;
+        JsonArray list = doc.to<JsonArray>();
+        for (size_t i = 0; i < deviceAggregateCounts[ONE_I] && i < MAX_DEVICES; i++)
+        {
+            list.add(devicesString[i]);
+        }
+        String out;
+        serializeJson(doc, out);
+        return out; });
     // Storage.init();
 
     // Bounded connect retry with backoff. The previous code did `return init();`
@@ -270,7 +288,15 @@ void DeviceManager::clearArray()
 void DeviceManager::loop()
 {
     if (ota.updating())
-    { // if we are wifi we can maintain the connection
+    {
+        Blue.close(); // the update needs the memory
+        if (ota.stalled())
+        {
+            // The new image is not active yet, so this returns to the old one.
+            Utils::log("OTA_STALLED", "update made no progress, restarting");
+            Utils::reboot();
+        }
+        // if we are wifi we can maintain the connection
         if (ota.maintainConnection())
         {
             processor->loop();
@@ -284,6 +310,7 @@ void DeviceManager::loop()
     processor->loop();
     processTimers();
     iterateDevices(&DeviceManager::loopCallback, this);
+    Blue.setRecords(storedRecords, lowPowerModeSet);
     Blue.loop();
 }
 
@@ -301,6 +328,7 @@ void DeviceManager::loop()
  */
 void DeviceManager::setParamsCount()
 {
+    paramsCount = 0; // this runs again for every added device
     iterateDevices(&DeviceManager::setParamsCountCallback, this);
 }
 
@@ -316,6 +344,10 @@ void DeviceManager::setParamsCount()
  */
 void DeviceManager::process()
 {
+    if (cleanupPending && !ota.trialRunning() && hyphen::timing::timedOut(cleanupRequestedMs, millis(), CLEANUP_DELAY_MS))
+    {
+        rebootEvent = true;
+    }
     if (!rebootEvent)
     {
         return;
@@ -467,7 +499,7 @@ void DeviceManager::heartbeat()
     String artery = blood->pump();
     Utils::log("SENDING_HEARTBEAT", artery);
 #ifdef COMPRESSED_PUBLISH
-    processor->compressPublish(processor->getHeartbeatTopic(), storage.sanitize(artery.c_str()));
+    processor->compressPublish(processor->getHeartbeatTopic(), Utils::storage.sanitize(artery.c_str()));
 #else
     processor->publish(processor->getHeartbeatTopic(), Utils::storage.sanitize(artery.c_str()));
 #endif
@@ -535,8 +567,31 @@ void DeviceManager::publish()
  */
 void DeviceManager::popOfflineCollection()
 {
-    uint8_t count = Utils::storage.popOneOffline();
-    storedRecords -= count;
+    switch (Utils::storage.popOneOffline())
+    {
+    case PayloadStore::Pop::SENT:
+    case PayloadStore::Pop::DISCARDED:
+        offlineReadErrors = 0;
+        storedRecords--;
+        break;
+    case PayloadStore::Pop::KEPT:
+        offlineReadErrors = 0;
+        break;
+    case PayloadStore::Pop::EMPTY:
+        offlineReadErrors = 0;
+        storedRecords = 0; // a wrong count would keep low-power mode from sleeping
+        break;
+    case PayloadStore::Pop::READ_ERROR:
+        if (++offlineReadErrors >= MAX_OFFLINE_READ_ERRORS)
+        {
+            // Stop trying so that low-power mode can work again. The records stay
+            // on the card and are counted again at the next boot.
+            Utils::log("OFFLINE_STORE_UNREADABLE", "giving up until the next boot");
+            offlineReadErrors = 0;
+            storedRecords = 0;
+        }
+        break;
+    }
 }
 
 /**
@@ -671,6 +726,14 @@ void DeviceManager::autoLowPowerMode()
         return toggleRadio(powerDownTimeInMinutes);
     }
 
+    if (!FuelGauge.batteryPresent())
+    {
+        // No answer from the gauge reads as 0%, which used to switch the radio off
+        // for an hour at a time on a perfectly healthy battery.
+        Utils::log("AUTO_LOW_POWER_MODE", "no battery gauge, staying online");
+        return toggleRadio(powerDownTimeInMinutes);
+    }
+
     float batteryPct = batteryPower();
     Utils::log("AUTO_LOW_POWER_MODE", "batteryPct=" + String(batteryPct));
 
@@ -759,10 +822,12 @@ void DeviceManager::publisher()
         // healthy device is never power-cycled by it.
         Watchdog.productive();
     }
+    Blue.payload(topic, result, success);
 
-    Utils::log("SENDING_EVENT_READY " + topic, String(((success == false || lowPowerModeSet) && !maintenance) ? "TRUE" : "FALSE"));
-
-    if (!maintenance && (success == false || lowPowerModeSet))
+    // Stored whether or not it is flagged as maintenance: with one broken sensor
+    // the flag used to throw away the good sensors' readings while offline, and
+    // skipped the radio recovery below.
+    if (success == false || lowPowerModeSet)
     {
         Utils::log("SENDING PAYLOAD FAILED. Storing", result);
         storePayload(result, topic);
@@ -990,15 +1055,32 @@ int DeviceManager::setWifi(String value)
     {
         return 0;
     }
-    return Hyphen.hyConnect().getConnectionManager().addWifiNetwork(ssid.c_str(), password.c_str());
+    // The library casts whatever connection it finds to WiFi, which corrupts memory
+    // on a cellular-only build. -1 = this build has no WiFi.
+    ConnectionManager &connections = Hyphen.hyConnect().getConnectionManager();
+    if (connections.getConnection(ConnectionClass::WIFI).getClass() != ConnectionClass::WIFI)
+    {
+        Utils::log("SET_WIFI", "this firmware was built without WiFi");
+        return -1;
+    }
+    return connections.addWifiNetwork(ssid.c_str(), password.c_str());
 }
 int DeviceManager::setApn(String value)
 {
-    Serial.println(value);
-    return 0;
+    // Not possible yet: HyphenConnect can only change the APN by restarting the
+    // modem and forgets it at the next boot. This used to answer 0 without saying so.
+    Utils::log("SET_APN", "not supported, the APN is fixed at build time");
+    return -1;
 }
 int DeviceManager::setSimPin(String value)
 {
+    ConnectionManager &connections = Hyphen.hyConnect().getConnectionManager();
+    if (connections.getConnection(ConnectionClass::CELLULAR).getClass() != ConnectionClass::CELLULAR)
+    {
+        Utils::log("SET_SIM_PIN", "this firmware was built without cellular");
+        return -1;
+    }
+    WatchdogClass::Busy busy(Watchdog); // restarts the modem
     return Hyphen.hyConnect().getConnectionManager().updateSimPin(value.c_str());
 }
 
@@ -1029,6 +1111,7 @@ void DeviceManager::radioUp()
     powerSaveMode = false;
     lowPowerModeSet = false;
     boots.resetPowerCheck();
+    WatchdogClass::Busy busy(Watchdog);
     Hyphen.connectionOn();
 }
 void DeviceManager::radioDown(int lowPowerMode)
@@ -1039,6 +1122,7 @@ void DeviceManager::radioDown(int lowPowerMode)
     }
     lowPowerModeSet = true;
     boots.applyLowPowerMode(lowPowerMode);
+    WatchdogClass::Busy busy(Watchdog);
     Hyphen.connectionOff();
 }
 
@@ -1065,7 +1149,13 @@ int DeviceManager::clearAllDevices(String value)
     clearArray();
     setReadCount(0);
     boots.clearDeviceConfigArray();
+    for (uint8_t i = 0; i < MAX_DEVICES; i++)
+    {
+        // without this every device came back at the next boot
+        boots.storeDevice("", i);
+    }
     boots.resumePublication();
+    scheduleCleanupReboot();
     return 1;
 }
 
@@ -1107,6 +1197,11 @@ size_t DeviceManager::countDeviceType(String deviceName)
 bool DeviceManager::violatesDeviceRules(String value)
 {
     bool violation = true;
+    // stored in a fixed-size field, including the terminating zero
+    if (value.length() >= DEVICE_BYTE_BUFFER_SIZE)
+    {
+        return violation;
+    }
     // if it already contains the device.
     if (Utils::containsValue(devicesString, MAX_DEVICES, value) > -1)
     {
@@ -1121,6 +1216,12 @@ bool DeviceManager::violatesDeviceRules(String value)
     int deviceIndex = config.getEnumIndex(deviceName);
     if (deviceIndex == -1)
     {
+        return violation;
+    }
+    const char *reason = config.refusal(configurationStore, true);
+    if (reason != nullptr)
+    {
+        Utils::log("DEVICE_REFUSED " + value, reason);
         return violation;
     }
     /**
@@ -1161,8 +1262,16 @@ int DeviceManager::addDevice(String value)
     {
         return DEVICES_VIOLATES_RULES;
     }
+    else if (cleanupPending && !boots.hasSettingsSlot())
+    {
+        // The removed device holds its slot until the restart. Added now, the new
+        // one would find none and lose its calibration at every boot.
+        Utils::log("DEVICE_REFUSED " + value, "add it again after the restart");
+        return DEVICES_RESTART_PENDING;
+    }
 
-    int valid = applyDevice(config.addDevice(value, &boots), value, true);
+    // false: also clear the reading buffers, a new sensor's are uninitialized
+    int valid = applyDevice(config.addDevice(value, &boots), value, false);
     if (valid == 0)
     {
         return DEVICE_FAILED_TO_INSTANTIATE;
@@ -1186,8 +1295,7 @@ int DeviceManager::addDevice(String value)
  */
 void DeviceManager::resetDeviceIndex(size_t index)
 {
-    delete devices[ONE_I][index];
-    devices[ONE_I][index] = new Device();
+    devices[ONE_I][index] = new Device(); // not deleted, see removeDevice()
     devicesString[index] = "";
     boots.storeDevice("", index);
 }
@@ -1206,31 +1314,33 @@ void DeviceManager::resetDeviceIndex(size_t index)
  */
 void DeviceManager::copyDevicesFromIndex(int index)
 {
-    // we are at the last index
-    if ((size_t)index >= deviceAggregateCounts[ONE_I] - 1)
+    const size_t last = deviceAggregateCounts[ONE_I] - 1;
+    for (size_t i = index; i < last; i++)
     {
-        return resetDeviceIndex(index);
+        devices[ONE_I][i] = devices[ONE_I][i + 1];
+        devicesString[i] = devicesString[i + 1];
+        boots.storeDevice(devicesString[i], i);
     }
+    resetDeviceIndex(last);
+}
 
-    for (size_t i = index + 1; i < deviceAggregateCounts[ONE_I]; i++)
-    {
-        // kill this object
-        delete devices[ONE_I][i - 1];
-        // set the one prior
-        devices[ONE_I][i - 1] = devices[ONE_I][i];
-        // and kill this one too.
-        // delete devices[ONE_I][i];
-        devices[ONE_I][i] = new Device();
-        String name = devicesString[i];
-        if (!name.equals(""))
-        {
-            devicesString[i - 1] = name;
-            boots.storeDevice(name, i - 1);
-        }
-        devicesString[i] = "";
-        // we are going to remove this reference
-        boots.storeDevice("", i);
-    }
+/**
+ * @private
+ *
+ * scheduleCleanupReboot
+ *
+ * A removed device can't be freed while running: its cloud functions, pin
+ * interrupt or background task would go on using the memory. So the object is
+ * left alone and the board restarts shortly after, which gives the reply time to
+ * go out and lets several removals share one restart.
+ *
+ * @return void
+ */
+void DeviceManager::scheduleCleanupReboot()
+{
+    cleanupPending = true;
+    cleanupRequestedMs = millis();
+    Utils::log("DEVICE_REMOVED", "restarting shortly to release it");
 }
 
 /**
@@ -1249,6 +1359,12 @@ int DeviceManager::removeDevice(String value)
 {
     Utils::log("DEVICE_REMOVAL_EVENT_CALLED", value);
     int valid = Utils::containsValue(devicesString, MAX_DEVICES, value);
+    // An empty name matches the first free slot, and removing that dropped the
+    // last real device from the list.
+    if (value.equals("") || valid >= (int)deviceAggregateCounts[ONE_I])
+    {
+        return -1;
+    }
     if (valid > -1)
     {
         boots.haultPublication();
@@ -1256,7 +1372,9 @@ int DeviceManager::removeDevice(String value)
         copyDevicesFromIndex(valid);
         deviceAggregateCounts[ONE_I]--;
         clearArray();
+        setParamsCount();
         boots.resumePublication();
+        scheduleCleanupReboot();
     }
     return valid;
 }
@@ -1285,7 +1403,6 @@ bool DeviceManager::publishDeviceList()
 
     String output;
     serializeJson(doc, output);
-    Blue.log(output, LoggingDetails::PAYLOAD);
     return processor->publish(AI_DEVICE_LIST_EVENT, Utils::storage.sanitize(output).c_str());
 }
 
@@ -1317,17 +1434,29 @@ int DeviceManager::showDevices(String value)
  */
 void DeviceManager::strapDevices()
 {
-    boots.strapDevices(devicesString);
+    String stored[MAX_DEVICES];
+    boots.strapDevices(stored);
+    clearDeviceString();
     for (uint8_t i = 0; i < MAX_DEVICES; i++)
     {
-        String device = devicesString[i];
+        String device = stored[i];
         Utils::log("BOOTSTRAPPING_DEVICE_________________________", device);
         if (!device.equals(""))
         {
-            applyDevice(config.addDevice(device, &boots), device, true);
+            Device *driver = config.addDevice(device, &boots);
+            if (driver == NULL)
+            {
+                // Keep its place with a do-nothing device. Skipping it shifted all
+                // later devices against their stored positions, and the next add or
+                // remove then changed the wrong one.
+                Utils::log("BOOTSTRAPPING_DEVICE_INACTIVE", device);
+                driver = new Device();
+            }
+            applyDevice(driver, device, true);
         }
         Utils::log("_____________________________________________", "\n");
     }
+    boots.registrationDone();
 }
 
 /**
