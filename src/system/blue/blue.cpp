@@ -178,12 +178,15 @@ void BluetoothManager::run()
 
     LinkEvent event;
     uint32_t memoryCheckMs = millis();
+    size_t tightest = block; // printed at the end, to set the limits by
     while (!_closeRequested)
     {
         if (millis() - memoryCheckMs > 2000)
         {
             memoryCheckMs = millis();
-            if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < HYPHEN_BLE_MIN_FREE_BLOCK / 2)
+            const size_t left = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+            tightest = left < tightest ? left : tightest;
+            if (left < HYPHEN_BLE_MIN_FREE_BLOCK / 2)
             {
                 Serial.println("[BLE] closing: the network needs the memory");
                 break;
@@ -265,7 +268,8 @@ void BluetoothManager::run()
     link.stop();
     vQueueDelete(events);
     drainQueues();
-    Serial.printf("[BLE] closed, internal memory %u bytes\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    Serial.printf("[BLE] closed, internal memory %u bytes, tightest moment %u in one piece\n",
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)tightest);
 }
 
 void BluetoothManager::sendMessage(const String &message)

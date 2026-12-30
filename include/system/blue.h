@@ -23,7 +23,7 @@ class BleLink;
 #ifndef HYPHEN_BLE_HOLD_MS
 #define HYPHEN_BLE_HOLD_MS 3000
 #endif
-// The stack needs roughly 100 KB of internal memory while it runs. Below this much
+// Bluetooth takes about 90 KB of internal memory while it runs (measured). Below this much
 // free memory Bluetooth refuses to start, so that it never takes the network down.
 // The console prints the real figures at every start; adjust it to those.
 #ifndef HYPHEN_BLE_MIN_FREE_HEAP
@@ -31,9 +31,10 @@ class BleLink;
 #endif
 // Largest free piece of memory that must remain while Bluetooth runs. A reconnect
 // needs 8 KB in one piece and the library doesn't notice when it fails to get it.
-// Checked at the start; the window also closes when half of this is reached.
+// Checked at the start; the window also closes when half of this is reached. A board
+// on WiFi with a weather station has 30 KB in one piece left after the start.
 #ifndef HYPHEN_BLE_MIN_FREE_BLOCK
-#define HYPHEN_BLE_MIN_FREE_BLOCK 32768
+#define HYPHEN_BLE_MIN_FREE_BLOCK 24576
 #endif
 // Print the pairing code on the USB console (for the bench). Follows HYPHEN_DEBUG.
 #ifndef HYPHEN_BLE_PRINT_CODE
