@@ -1,4 +1,5 @@
 #include "Hyphen.h"
+#include "version.h"
 
 constexpr ConnectionType CONNECTION_TYPE_VALUE =
     static_cast<ConnectionType>(CONNECTION_TYPE);
@@ -167,7 +168,12 @@ void HyphenClass::disconnect()
 }
 bool HyphenClass::connect()
 {
+#ifdef HYPHEN_CONNECT_SOFTWARE_VERSION
+    // so the server knows the version as soon as the device registers
+    return hyphen.setup(LOG_LEVEL_VERBOSE, BUILD_VERSION);
+#else
     return hyphen.setup(LOG_LEVEL_VERBOSE);
+#endif
 }
 void HyphenClass::reset()
 {
