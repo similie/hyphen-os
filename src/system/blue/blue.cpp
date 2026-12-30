@@ -27,6 +27,7 @@ void BluetoothManager::init(HyphenClass *hyphen)
         return;
     }
     _hyphen = hyphen;
+    _hyphen->function("forgetPhones", &BluetoothManager::forgetPhones, this);
     BleLink::releaseClassic();
     _cacheLock = xSemaphoreCreateMutex();
     _outgoing = xQueueCreate(12, sizeof(String *));
@@ -84,6 +85,19 @@ void BluetoothManager::close()
     {
         _closeRequested = true;
     }
+}
+
+int BluetoothManager::forgetPhones(String read)
+{
+    if (!_open)
+    {
+        return BleLink::forgetSavedPhones() ? 1 : 0;
+    }
+    // The Bluetooth task does it, a moment later: this may have come over Bluetooth,
+    // and then the answer has to get out first.
+    const uint32_t at = millis() + 1500;
+    _forgetAt = at == 0 ? 1 : at;
+    return 1;
 }
 
 void BluetoothManager::openWindow()
@@ -227,7 +241,7 @@ void BluetoothManager::run()
                 }
                 break;
             case LinkEvent::PAIRED:
-                Serial.println("[BLE] paired");
+                Serial.println(event.data[0] ? "[BLE] paired, this phone is remembered" : "[BLE] known phone, no code needed");
                 _session.onPaired(true, now);
                 _ready = _session.isReady();
                 break;
@@ -264,6 +278,13 @@ void BluetoothManager::run()
             delete message;
         }
 
+        if (_forgetAt != 0 && (int32_t)(millis() - _forgetAt) >= 0)
+        {
+            _forgetAt = 0;
+            Serial.println("[BLE] forgetting all phones");
+            link.forgetPhones();
+        }
+
         const Session::Action action = _session.poll(millis());
         if (action == Session::Action::CLOSE)
         {
@@ -280,6 +301,11 @@ void BluetoothManager::run()
     _session.close();
     _link = nullptr;
     link.stop();
+    if (_forgetAt != 0) // closed in between
+    {
+        _forgetAt = 0;
+        BleLink::forgetSavedPhones();
+    }
     vQueueDelete(events);
     drainQueues();
     Serial.printf("[BLE] closed, internal memory %u bytes, tightest moment %u in one piece\n",
@@ -359,6 +385,7 @@ String BluetoothManager::infoJson()
     doc["protocol"] = hyphen::ble::kProtocolVersion;
     doc["reset"] = hyphen::boot::resetReasonStr();
     doc["boots"] = hyphen::boot::bootCount();
+    doc["phones"] = _link != nullptr ? _link->phones() : 0; // remembered ones
     String out;
     serializeJson(doc, out);
     return out;

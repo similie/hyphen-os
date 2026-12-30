@@ -3,8 +3,9 @@
 Lets a phone next to the device read its data, follow its log and change settings,
 with or without network. This is the reference for the mobile app and Command Center.
 
-Status: the logic is host-tested and the firmware builds. **Not yet tried on a board
-or with a phone.**
+Status: pairing, reading values and following the data work between one board (0.1.4 and
+0.1.5) and an iPhone. **Remembering a phone is not yet tried on a board, and no Android
+phone was.**
 
 ## Using it
 
@@ -13,7 +14,7 @@ or with a phone.**
    for a second.
 2. The device advertises as `Hyphen xxxxxx` (last six characters of its device ID).
 3. Connect and enter the six-digit code. The app works it out (below); on the bench it
-   is printed on the USB console.
+   is printed on the USB console. A phone that did this once needs no code the next time.
 4. Hold the button again, send `bye`, or wait: it switches itself off.
 
 | Limit | Value |
@@ -23,7 +24,12 @@ or with a phone.**
 | Wrong codes | off after 3 |
 | Paired but silent | off after 10 minutes; send `ping` to stay connected |
 
-Pairing is not remembered. Every connection has a new code, also within one window: the
+The device remembers up to 10 phones, also after a restart or an update; one more takes the
+place of another. They still need the button. The function `forgetPhones` makes every phone
+need the code again, for example after one was lost. A phone keeps its own half: when the
+device forgot it, remove `Hyphen xxxxxx` in the Bluetooth settings of the phone first.
+
+For a phone that isn't known, every connection has a new code, also within one window: the
 app must scan again before it reconnects. A firmware update closes the link, because it
 needs the memory, and so does the device when memory runs low.
 
@@ -90,7 +96,7 @@ Answered at once, even while the device is searching for a network:
 | `op` | Result |
 |---|---|
 | `ping` | nothing |
-| `info` | device ID, firmware version, protocol version, last reset reason, boot count |
+| `info` | device ID, firmware version, protocol version, last reset reason, boot count, `phones` it remembers |
 | `status` | network, signal, battery, solar, stored readings, SD card, free memory |
 | `last` | the latest payload and whether it was sent |
 | `watch` | `"on":true` streams payloads, plus `"logs":true` for the log |

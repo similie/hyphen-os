@@ -2,6 +2,8 @@
 #include <esp_bt.h>
 #include <esp_heap_caps.h>
 #include <esp_gatt_common_api.h>
+#include <nvs.h>
+#include <vector>
 
 // The Arduino core asks this at boot. Its own answer is "no" unless the Arduino
 // Bluetooth library is linked, and it then gives away the controller's memory for
@@ -96,9 +98,9 @@ bool BleLink::startStack()
 
 bool BleLink::configureSecurity(uint32_t passkey)
 {
-    // Secure Connections with a code, nothing else accepted, nothing remembered:
-    // every window needs the button and a new code.
-    esp_ble_auth_req_t auth = ESP_LE_AUTH_REQ_SC_MITM;
+    // Secure Connections with a code, nothing else accepted. A phone that did this
+    // once is remembered. Every window still needs the button.
+    esp_ble_auth_req_t auth = ESP_LE_AUTH_REQ_SC_MITM_BOND;
     esp_ble_io_cap_t display = ESP_IO_CAP_OUT; // "we show a code, the phone types it"
     uint8_t keySize = 16;
     uint8_t keys = ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK;
@@ -161,11 +163,74 @@ bool BleLink::start(const char *name, QueueHandle_t events)
     return true;
 }
 
+int BleLink::phones() const
+{
+    const int count = esp_ble_get_bond_device_num();
+    return count > 0 ? count : 0;
+}
+
+static std::vector<esp_ble_bond_dev_t> remembered()
+{
+    int count = esp_ble_get_bond_device_num();
+    std::vector<esp_ble_bond_dev_t> list(count > 0 ? count : 0);
+    if (list.empty() || esp_ble_get_bond_device_list(&count, list.data()) != ESP_OK)
+    {
+        list.clear();
+        return list;
+    }
+    list.resize(count);
+    return list;
+}
+
+// The stack does it in its own task, so this waits until the list is shorter.
+static bool forgetOne()
+{
+    const auto before = remembered();
+    if (before.empty() || esp_ble_remove_bond_device(const_cast<uint8_t *>(before.front().bd_addr)) != ESP_OK)
+    {
+        return false;
+    }
+    const uint32_t started = millis();
+    while (esp_ble_get_bond_device_num() >= (int)before.size())
+    {
+        if (millis() - started > 2000)
+        {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    return true;
+}
+
+void BleLink::forgetPhones()
+{
+    while (forgetOne())
+    {
+    }
+    dropPeer();
+}
+
+bool BleLink::forgetSavedPhones()
+{
+    // Where Bluedroid keeps them (CONFIG_FILE_PATH in its btc_config.c).
+    nvs_handle_t saved;
+    if (nvs_open("bt_config.conf", NVS_READWRITE, &saved) != ESP_OK)
+    {
+        return false;
+    }
+    const bool done = nvs_erase_all(saved) == ESP_OK && nvs_commit(saved) == ESP_OK;
+    nvs_close(saved);
+    return done;
+}
+
 bool BleLink::offer(const uint8_t *manufacturerData, size_t manufacturerLength, uint32_t passkey)
 {
     _scanResponseLength = addField(_scanResponse, 0, ESP_BLE_AD_TYPE_NAME_CMPL, _name.c_str(), _name.length());
     _scanResponseLength = addField(_scanResponse, _scanResponseLength, ESP_BLE_AD_MANUFACTURER_SPECIFIC_TYPE, manufacturerData, manufacturerLength);
     _scanResponseReady = false;
+    while (phones() >= MAX_PHONES && forgetOne())
+    {
+    }
     if (!configureSecurity(passkey) ||
         esp_ble_gap_config_scan_rsp_data_raw(_scanResponse, _scanResponseLength) != ESP_OK ||
         !waitFor(_scanResponseReady, 2000))
@@ -271,6 +336,17 @@ void BleLink::post(LinkEvent::Type type, const uint8_t *data, size_t length)
     xQueueSend(_events, &event, type == LinkEvent::FRAME ? 0 : pdMS_TO_TICKS(500));
 }
 
+// Once for each connection.
+void BleLink::trust()
+{
+    if (!_trusted)
+    {
+        _trusted = true;
+        const uint8_t asked = _askedForCode ? 1 : 0;
+        post(LinkEvent::PAIRED, &asked, 1);
+    }
+}
+
 void BleLink::onGatts(esp_gatts_cb_event_t event, esp_gatt_if_t gattsIf, esp_ble_gatts_cb_param_t *param)
 {
     if (_active != nullptr)
@@ -319,7 +395,7 @@ void BleLink::gatts(esp_gatts_cb_event_t event, esp_gatt_if_t gattsIf, esp_ble_g
         memcpy(_peer, param->connect.remote_bda, sizeof(_peer));
         _connection = param->connect.conn_id;
         _mtu = 23;
-        _subscribed = false;
+        _subscribed = _trusted = _askedForCode = false;
         _connected = true;
         post(LinkEvent::CONNECTED);
         // ask for the code right away instead of at the first access
@@ -338,12 +414,17 @@ void BleLink::gatts(esp_gatts_cb_event_t event, esp_gatt_if_t gattsIf, esp_ble_g
         {
             break; // a frame must fit one write, see docs/bluetooth.md
         }
+        // The stack only lets a write through from a phone that paired with the code,
+        // now or before. For a known phone this may be all that we hear about it.
+        trust();
         if (param->write.handle == _handles[TX_SUBSCRIBE] && param->write.len == 2)
         {
             _subscribed = (param->write.value[0] & 0x01) != 0;
         }
         else if (param->write.handle == _handles[RX_VALUE])
         {
+            // A known phone may expect us to remember that it listens.
+            _subscribed = true;
             post(LinkEvent::FRAME, param->write.value, param->write.len);
         }
         break;
@@ -364,18 +445,25 @@ void BleLink::gap(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)
         _scanResponseReady = param->scan_rsp_data_raw_cmpl.status == ESP_BT_STATUS_SUCCESS;
         _failed = _failed || !_scanResponseReady;
         break;
+    case ESP_GAP_BLE_PASSKEY_NOTIF_EVT:
+        _askedForCode = true;
+        break;
     case ESP_GAP_BLE_SEC_REQ_EVT:
         esp_ble_gap_security_rsp(param->ble_security.ble_req.bd_addr, true);
         break;
     case ESP_GAP_BLE_AUTH_CMPL_EVT:
     {
         const auto &result = param->ble_security.auth_cmpl;
-        const bool withCode = result.success && (result.auth_mode & ESP_LE_AUTH_REQ_MITM) != 0;
-        if (!withCode)
+        if (!result.success)
         {
             Serial.printf("[BLE] pairing failed, reason 0x%02x\n", result.fail_reason);
+            post(LinkEvent::PAIRING_FAILED);
         }
-        post(withCode ? LinkEvent::PAIRED : LinkEvent::PAIRING_FAILED);
+        else if ((result.auth_mode & ESP_LE_AUTH_REQ_MITM) != 0)
+        {
+            trust();
+        }
+        // Otherwise the first write decides, see there.
         break;
     }
     default:

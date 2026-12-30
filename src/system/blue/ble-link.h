@@ -18,7 +18,7 @@ struct LinkEvent
     {
         CONNECTED,
         DISCONNECTED,
-        PAIRED,
+        PAIRED, // data[0] is 1 when it was asked for the code, 0 when it was known
         PAIRING_FAILED,
         FRAME,
     };
@@ -48,6 +48,15 @@ public:
     bool send(const uint8_t *frame, size_t length);
     size_t frameSize() const;
 
+    // A phone that paired with the code once is remembered in flash, and comes back
+    // without a code. At most this many; another one takes the place of one of them.
+    static const int MAX_PHONES = 10;
+    int phones() const;
+    // Also drops the phone that is connected, if any.
+    void forgetPhones();
+    // The same while Bluetooth is off.
+    static bool forgetSavedPhones();
+
 private:
     static BleLink *_active;
     static void onGatts(esp_gatts_cb_event_t event, esp_gatt_if_t gattsIf, esp_ble_gatts_cb_param_t *param);
@@ -57,6 +66,7 @@ private:
     void post(LinkEvent::Type type, const uint8_t *data = nullptr, size_t length = 0);
     bool startStack();
     bool waitFor(volatile bool &flag, uint32_t timeoutMs);
+    void trust();
     bool configureSecurity(uint32_t passkey);
 
     enum Attribute
@@ -82,6 +92,8 @@ private:
     volatile uint16_t _mtu = 23;
     volatile bool _connected = false;
     volatile bool _subscribed = false;
+    volatile bool _trusted = false;
+    volatile bool _askedForCode = false;
     volatile bool _serviceReady = false;
     volatile bool _advertReady = false;
     volatile bool _scanResponseReady = false;

@@ -77,6 +77,9 @@ private:
         String arg;
     };
 
+    // Cloud function: every phone needs the code again.
+    int forgetPhones(String read);
+
     static void pollButton(void *self);
     static void taskEntry(void *self);
     void openWindow();
@@ -106,6 +109,7 @@ private:
     volatile bool _open = false;  // window open, stack running
     volatile bool _ready = false; // a phone is paired
     volatile bool _closeRequested = false;
+    volatile uint32_t _forgetAt = 0; // 0 = nothing to forget
     volatile bool _watchPayloads = false;
     volatile bool _watchLogs = false;
 
