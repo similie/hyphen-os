@@ -51,10 +51,8 @@ private:
 
 public:
     TimeClass();
-    // Minutes from UTC, used from the next time the clock is set.
+    // Minutes from UTC.
     void zone(int minutes);
-    // The same for a running clock, at once.
-    void changeZone(int minutes);
     bool isSynced();
     bool hasTime();
     String format(String, const char *);

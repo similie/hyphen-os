@@ -300,7 +300,6 @@ int Bootstrap::setTimeZone(String read)
     }
     localTimezone = minutes;
     applyTimeZone();
-    Time.changeZone(minutes);
     sendTimezoneValueToConfig(minutes);
     return 1; // not the hours: -1 is a clock too
 }

@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 namespace hyphen {
 namespace clock_offset {
@@ -75,6 +76,17 @@ inline int fromSaved(int saved) {
 inline void posix(int minutes, char *out, size_t size) {
   snprintf(out, size, "UTC%c%02d:%02d", minutes > 0 ? '-' : '+',
            abs(minutes) / 60, abs(minutes) % 60);
+}
+
+// Seconds since 1970 for a date and time in UTC. mktime() would take it for the
+// time in our own zone.
+inline time_t fromUtc(const struct tm &utc) {
+  // Years that start in March have the leap day at their end.
+  const int month = utc.tm_mon + 1;
+  const long year = utc.tm_year + 1900L - (month <= 2 ? 1 : 0);
+  const long day = (153L * (month + (month > 2 ? -3 : 9)) + 2) / 5 + utc.tm_mday - 1;
+  const long days = year * 365 + year / 4 - year / 100 + year / 400 + day - 719468L;
+  return (time_t)days * 86400 + utc.tm_hour * 3600L + utc.tm_min * 60L + utc.tm_sec;
 }
 
 }  // namespace clock_offset

@@ -64,6 +64,30 @@ void test_the_system_clock_agrees() {
   }
 }
 
+// The modem and the time service say it in UTC, on a device with any zone.
+void test_utc_is_read_as_utc_in_every_zone() {
+  for (const char *zone : {"UTC+00:00", "UTC-09:00", "UTC-05:45", "UTC+12:00"}) {
+    setenv("TZ", zone, 1);
+    tzset();
+    // Leap days, the ends of years, and two moments with a known answer.
+    for (time_t at : {(time_t)0, (time_t)951782399, (time_t)951782400, (time_t)1709164800,
+                      (time_t)1709251200, (time_t)1767225599, (time_t)1767225600, (time_t)1798630190}) {
+      struct tm utc;
+      gmtime_r(&at, &utc);
+      utc.tm_isdst = -1;
+      TEST_ASSERT_EQUAL_INT_MESSAGE(at, fromUtc(utc), zone);
+    }
+    // Every day of 40 years.
+    for (time_t at = 1767225600; at < 1767225600 + 40LL * 366 * 86400; at += 86400 + 61) {
+      struct tm utc;
+      gmtime_r(&at, &utc);
+      if (fromUtc(utc) != at) {
+        TEST_FAIL_MESSAGE("a day is wrong");
+      }
+    }
+  }
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_hours_as_they_are_typed);
@@ -71,5 +95,6 @@ int main(int, char **) {
   RUN_TEST(test_settings_of_older_firmware_still_count);
   RUN_TEST(test_every_clock_survives_a_restart);
   RUN_TEST(test_the_system_clock_agrees);
+  RUN_TEST(test_utc_is_read_as_utc_in_every_zone);
   return UNITY_END();
 }

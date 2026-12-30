@@ -104,15 +104,8 @@ void TimeClass::zone(int minutes)
 {
     offsetMinutes = minutes;
     zoneKnown = true;
-}
-
-void TimeClass::changeZone(int minutes)
-{
-    zone(minutes);
-    if (hasTime())
-    {
-        applyZone(minutes);
-    }
+    // At once, because readings also go out before the first sync.
+    applyZone(minutes);
 }
 
 bool TimeClass::isSynced()
@@ -183,13 +176,8 @@ void TimeClass::applyZone(int minutes)
 
 void TimeClass::updateSystemTime(const struct tm &timeinfo)
 {
-    struct tm mutableTimeinfo = timeinfo;
-    time_t rawTime = mktime(&mutableTimeinfo);
-    if (rawTime == -1)
-    {
-        Serial.println("Failed to convert timeinfo to time_t");
-        return;
-    }
+    // The modem says it in UTC, whatever our own zone is.
+    const time_t rawTime = hyphen::clock_offset::fromUtc(timeinfo);
     // Set the system time
     struct timeval now;
     now.tv_sec = rawTime;
@@ -389,7 +377,6 @@ unsigned long TimeClass::getTimeFromHttp(Connection &connection)
         return 0;
     }
 
-    // Convert to time_t and return as unsigned long
-    time_t t = mktime(&tm);
-    return static_cast<unsigned long>(t);
+    // We asked for the time in UTC
+    return static_cast<unsigned long>(hyphen::clock_offset::fromUtc(tm));
 }
