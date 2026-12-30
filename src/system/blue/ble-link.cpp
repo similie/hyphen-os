@@ -1,5 +1,6 @@
 #include "ble-link.h"
 #include <esp_bt.h>
+#include <esp_heap_caps.h>
 #include <esp_gatt_common_api.h>
 
 // The Arduino core asks this at boot. Its own answer is "no" unless the Arduino
@@ -60,8 +61,14 @@ void BleLink::releaseClassic()
     esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
 }
 
+// While Bluetooth is on, pieces from this size go to the external memory. The stack
+// asks for many between this and the usual 4 KB, and the internal memory is scarce.
+static const size_t EXTERNAL_FROM = 512;
+
 bool BleLink::startStack()
 {
+    heap_caps_malloc_extmem_enable(EXTERNAL_FROM);
+    const size_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_IDLE)
     {
         esp_bt_controller_config_t config = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
@@ -76,11 +83,15 @@ bool BleLink::startStack()
     {
         return false;
     }
+    const size_t radio = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_UNINITIALIZED && esp_bluedroid_init() != ESP_OK)
     {
         return false;
     }
-    return esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_ENABLED || esp_bluedroid_enable() == ESP_OK;
+    const bool up = esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_ENABLED || esp_bluedroid_enable() == ESP_OK;
+    Serial.printf("[BLE] internal memory: %u free, the radio took %d, the stack %d\n", (unsigned)before,
+                  (int)(before - radio), (int)(radio - heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+    return up;
 }
 
 bool BleLink::configureSecurity(uint32_t passkey)
@@ -202,6 +213,7 @@ void BleLink::stop()
     {
         esp_bt_controller_deinit();
     }
+    heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
     _active = nullptr;
     _events = nullptr;
     _connected = false;
@@ -359,6 +371,10 @@ void BleLink::gap(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)
     {
         const auto &result = param->ble_security.auth_cmpl;
         const bool withCode = result.success && (result.auth_mode & ESP_LE_AUTH_REQ_MITM) != 0;
+        if (!withCode)
+        {
+            Serial.printf("[BLE] pairing failed, reason 0x%02x\n", result.fail_reason);
+        }
         post(withCode ? LinkEvent::PAIRED : LinkEvent::PAIRING_FAILED);
         break;
     }

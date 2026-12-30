@@ -129,7 +129,7 @@ can't keep up; replies are not.
 |---|---|---|
 | `HYPHEN_BLE_BUTTON_PIN` | 34 | |
 | `HYPHEN_BLE_HOLD_MS` | 3000 | |
-| `HYPHEN_BLE_MIN_FREE_HEAP` | 120000 | won't start with less free internal memory |
+| `HYPHEN_BLE_MIN_FREE_HEAP` | 100000 | won't start with less free internal memory |
 | `HYPHEN_BLE_MIN_FREE_BLOCK` | 24576 | closes when no piece this large is free after starting, or half of it later |
 | `HYPHEN_BLE_PRINT_CODE` | same as `HYPHEN_DEBUG` | prints the code on the console |
 | `HYPHEN_BLE_FIXED_CODE` | not set | same code every time, bench only |

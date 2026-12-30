@@ -27,7 +27,7 @@ class BleLink;
 // free memory Bluetooth refuses to start, so that it never takes the network down.
 // The console prints the real figures at every start; adjust it to those.
 #ifndef HYPHEN_BLE_MIN_FREE_HEAP
-#define HYPHEN_BLE_MIN_FREE_HEAP 120000
+#define HYPHEN_BLE_MIN_FREE_HEAP 100000
 #endif
 // Largest free piece of memory that must remain while Bluetooth runs. A reconnect
 // needs 8 KB in one piece and the library doesn't notice when it fails to get it.
