@@ -1,3 +1,3 @@
 #ifndef BUILD_VERSION
-#define BUILD_VERSION "0.1.6"
+#define BUILD_VERSION "0.1.7"
 #endif

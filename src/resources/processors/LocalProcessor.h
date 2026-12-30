@@ -43,6 +43,7 @@ public:
     bool unsubscribe(const char *);
     bool subscribe(const char *topic, std::function<void(const char *, const char *)> callback);
     bool compressPublish(String topic, String payload);
+    bool deliver(const String &topic, const String &payload);
 };
 
 #endif

@@ -96,6 +96,9 @@ public:
     bool publish(String, String);
     bool publish(const char *, uint8_t *, size_t);
     bool compressPublish(String topic, String payload);
+    // For readings: true only when the broker confirmed that it has the message.
+    // It waits for that, so never call it from a cloud function.
+    bool deliver(const String &topic, const String &payload);
     HyphenConnect &hyConnect();
     void requestTime();
     void setSubscriptions();

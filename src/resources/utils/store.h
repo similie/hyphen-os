@@ -1,6 +1,7 @@
 #ifndef _PAYLOAD_STORE_H
 #define _PAYLOAD_STORE_H
 #include <Hyphen.h>
+#include <deque>
 // #include <vector>
 #define LOG_FILE_NAME "hyphen-logs.txt"
 
@@ -28,6 +29,11 @@ private:
     // ever, so nothing is silently thrown away.
     const String rejectFile = "rejected.txt";
     void rejectRecord(const String &line, const char *why);
+    // Without a card, the newest records wait in the external memory. A restart
+    // loses them. 60 are 15 hours at one reading every 15 minutes.
+    static const size_t MAX_WAITING = 60;
+    std::deque<char *> waiting;
+    int wait(const String &line);
 
 public:
     enum class Pop
@@ -40,7 +46,9 @@ public:
     };
     PayloadStore();
     void spawnFlushTask();
-    bool push(String, String);
+    // How many more records there are now: 0 when it replaced the oldest one,
+    // -1 when it could not be kept.
+    int push(String, String);
     String sanitize(const String &in)
     {
         String s = in;
@@ -51,6 +59,9 @@ public:
     uint32_t log(String);
     Pop popOneOffline();
     uint32_t countEntries();
+
+private:
+    Pop sendRecord(const String &line);
 };
 
 #endif

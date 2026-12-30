@@ -6,14 +6,32 @@ PayloadStore::PayloadStore()
     logMutex = xSemaphoreCreateMutex();
 }
 
-bool PayloadStore::push(String topic, String payload)
+int PayloadStore::push(String topic, String payload)
 {
+    const String line = sanitize(topic + "|" + payload);
     if (!Storage.sdCardPresent())
     {
-        return false;
+        return wait(line);
     }
-    uint64_t addPosition = Storage.appendln(storeFile, sanitize(topic + "|" + payload));
-    return addPosition > 0;
+    return Storage.appendln(storeFile, line) > 0 ? 1 : wait(line);
+}
+
+int PayloadStore::wait(const String &line)
+{
+    char *copy = (char *)ps_malloc(line.length() + 1);
+    if (copy == nullptr)
+    {
+        return -1;
+    }
+    memcpy(copy, line.c_str(), line.length() + 1);
+    waiting.push_back(copy);
+    if (waiting.size() <= MAX_WAITING)
+    {
+        return 1;
+    }
+    free(waiting.front());
+    waiting.pop_front();
+    return 0;
 }
 
 void PayloadStore::resetStorageFile()
@@ -79,14 +97,13 @@ String PayloadStore::setStale(String payload)
 
 uint32_t PayloadStore::countEntries()
 {
-    // No SD, no entries
     if (!Storage.sdCardPresent())
     {
-        return 0;
+        return waiting.size();
     }
     unsigned long pos = getPopPosition();
     uint32_t count = Storage.countLines(storeFile, pos);
-    return count;
+    return count + waiting.size();
 }
 
 void PayloadStore::spawnFlushTask()
@@ -190,6 +207,16 @@ void PayloadStore::rejectRecord(const String &line, const char *why)
  */
 PayloadStore::Pop PayloadStore::popOneOffline()
 {
+    if (!waiting.empty())
+    {
+        const Pop result = sendRecord(waiting.front());
+        if (result != Pop::KEPT)
+        {
+            free(waiting.front());
+            waiting.pop_front();
+        }
+        return result;
+    }
     if (!Storage.sdCardPresent())
     {
         return Pop::READ_ERROR;
@@ -217,11 +244,20 @@ PayloadStore::Pop PayloadStore::popOneOffline()
         break;
     }
 
+    const Pop result = sendRecord(line);
+    if (result != Pop::KEPT)
+    {
+        setPopPosition(after);
+    }
+    return result;
+}
+
+PayloadStore::Pop PayloadStore::sendRecord(const String &line)
+{
     const int separator = hyphen::store::separatorIndex(line.c_str());
     if (separator < 0)
     {
         rejectRecord(line, "damaged line");
-        setPopPosition(after);
         return Pop::DISCARDED;
     }
 
@@ -230,25 +266,19 @@ PayloadStore::Pop PayloadStore::popOneOffline()
     if (payload.isEmpty())
     {
         rejectRecord(line, "not JSON");
-        setPopPosition(after);
         return Pop::DISCARDED;
     }
 
     bool sent = false;
     {
         WatchdogClass::Busy busy(Watchdog);
-#ifdef COMPRESSED_PUBLISH
-        sent = Hyphen.compressPublish(topic, payload);
-#else
-        sent = Hyphen.publish(topic, payload);
-#endif
+        sent = Hyphen.deliver(topic, payload);
     }
     if (!sent)
     {
         Serial.println("Failed to send offline payload, keeping it");
         return Pop::KEPT;
     }
-    setPopPosition(after);
     Serial.println("Offline payload sent successfully");
     return Pop::SENT;
 }

@@ -474,9 +474,10 @@ void DeviceManager::processRestoreDefaults()
  */
 void DeviceManager::storePayload(String payload, String topic)
 {
-    if (Utils::storage.push(topic, payload))
+    const int added = Utils::storage.push(topic, payload);
+    if (added >= 0)
     {
-        storedRecords++;
+        storedRecords += added;
         return Utils::log("STORED_PAYLOAD", String(storedRecords));
     }
     Utils::log("ERROR_STORING_PAYLOAD", payload);
@@ -807,13 +808,8 @@ void DeviceManager::publisher()
 
     if (!lowPowerModeSet)
     {
-#ifdef COMPRESSED_PUBLISH
-        success = processor->compressPublish(topic, result);
+        success = processor->deliver(topic, Utils::storage.sanitize(result));
         Utils::log("PUBLISHING STATUS", String(success));
-#else
-        success = processor->publish(topic, Utils::storage.sanitize(result));
-        Utils::log("PUBLISHING STATUS", String(success));
-#endif
     }
 
     if (success)

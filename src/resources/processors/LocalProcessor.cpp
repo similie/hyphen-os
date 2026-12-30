@@ -64,6 +64,21 @@ bool LocalProcessor::compressPublish(String topic, String payload)
 /**
  * @public
  *
+ * deliver
+ *
+ * Sends a reading and waits until the broker confirms it
+ *
+ * @return bool - true if it arrived
+ */
+bool LocalProcessor::deliver(const String &topic, const String &payload)
+{
+    WatchdogClass::Busy busy(Watchdog);
+    return Hyphen.deliver(topic, payload);
+}
+
+/**
+ * @public
+ *
  * publish
  *
  * Sends the payload over the network

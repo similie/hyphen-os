@@ -210,6 +210,32 @@ bool HyphenClass::compressPublish(String topic, String payload)
     return published;
 }
 
+bool HyphenClass::deliver(const String &topic, const String &payload)
+{
+#ifndef HYPHEN_CONNECT_RECEIPTS
+    // HyphenConnect before 1.3.0 can't ask for a receipt
+#ifdef COMPRESSED_PUBLISH
+    return compressPublish(topic, payload);
+#else
+    return publish(topic, payload);
+#endif
+#else
+    Log.noticeln("Delivering to %s: %s", topic.c_str(), payload.c_str());
+#ifdef COMPRESSED_PUBLISH
+    JsonDocument doc;
+    if (deserializeJson(doc, payload))
+    {
+        return false;
+    }
+    std::vector<uint8_t> packed(measureMsgPack(doc));
+    serializeMsgPack(doc, packed.data(), packed.size());
+    return hyphen.publishConfirmed(topic.c_str(), packed.data(), packed.size());
+#else
+    return hyphen.publishConfirmed(topic.c_str(), (uint8_t *)payload.c_str(), payload.length());
+#endif
+#endif
+}
+
 HyphenConnect &HyphenClass::hyConnect()
 {
     return hyphen;
