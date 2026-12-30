@@ -17,7 +17,7 @@ or with a phone.**
 | Limit | Value |
 |---|---|
 | No phone paired | off 5 minutes after the button press |
-| Connected but no code entered | dropped after 60 seconds |
+| Connected but no code entered | Bluetooth itself gives up after 30 seconds |
 | Wrong codes | off after 3 |
 | Paired but silent | off after 10 minutes; send `ping` to stay connected |
 

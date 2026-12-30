@@ -62,7 +62,7 @@ final class Check: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
   }
 
   func centralManager(_ central: CBCentralManager, didConnect device: CBPeripheral) {
-    say("connected. Now macOS asks for the six digits, within 60 seconds")
+    say("connected. macOS asks for the six digits now. Bluetooth gives up after 30 seconds")
     device.discoverServices([service])
   }
   func centralManager(_ central: CBCentralManager, didFailToConnect device: CBPeripheral, error: Error?) {
