@@ -454,14 +454,20 @@ void BluetoothManager::refreshStatus()
     doc["stored"] = _storedRecords;
     doc["sd"] = Storage.ready();
     doc["time"] = (unsigned long)(Time.hasTime() ? Time.now() : 0);
-    const bool battery = FuelGauge.batteryPresent();
+    const float volts = FuelGauge.getVCell();
+    const float charge = FuelGauge.getNormalizedSoC();
+    const bool battery = hyphen::battery::plausible(volts) && !isnan(charge);
     doc["battery_ok"] = battery;
     if (battery)
     {
-        doc["battery_v"] = FuelGauge.getVCell();
-        doc["battery_pct"] = (int)lroundf(FuelGauge.getNormalizedSoC());
+        doc["battery_v"] = volts;
+        doc["battery_pct"] = (int)lroundf(charge);
     }
-    doc["solar_v"] = FuelGauge.getSolarVCell();
+    const float solar = FuelGauge.getSolarVCell();
+    if (!isnan(solar))
+    {
+        doc["solar_v"] = solar;
+    }
     String json;
     serializeJson(doc, json);
 

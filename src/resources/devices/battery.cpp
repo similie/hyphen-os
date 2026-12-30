@@ -59,7 +59,8 @@ void Battery::restoreDefaults()
  */
 void Battery::publish(JsonObject &writer, uint8_t attempt_count, const String &payloadId)
 {
-    writer[percentname] = round(getNormalizedSoC());
+    const float charge = getNormalizedSoC();
+    writer[percentname] = isnan(charge) ? NAN : roundf(charge); // NAN is sent as null
     writer[voltsname] = getAvgRead();
     writer[pow] = FuelGauge.getPower_mW();
     writer[current] = FuelGauge.getCurrent_mA();

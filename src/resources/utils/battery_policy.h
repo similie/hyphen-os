@@ -10,6 +10,8 @@
 #include <math.h>
 #include <stdint.h>
 
+#include "aggregation.h"
+
 namespace hyphen {
 namespace battery {
 
@@ -19,6 +21,19 @@ constexpr float kMinPlausiblePackV = 2.0f;
 
 inline bool plausible(float packV) {
   return !isnan(packV) && packV >= kMinPlausiblePackV;
+}
+
+// The median of the samples that the gauge answered. NAN when most of them are
+// missing: a chip that answers now and then is not to be trusted.
+inline float voltageOf(const float *samples, uint8_t count) {
+  float answers[8];
+  uint8_t known = 0;
+  for (uint8_t i = 0; i < count && known < 8; i++) {
+    if (!isnan(samples[i])) {
+      answers[known++] = samples[i];
+    }
+  }
+  return known * 2 > count ? agg::median(answers, known) : NAN;
 }
 
 // Smallest cell count (1-3) that can explain this voltage. A pack is never far

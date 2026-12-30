@@ -1,5 +1,4 @@
 #include "system/fuel.h"
-#include "resources/utils/aggregation.h"
 
 FuelGaugeClass::FuelGaugeClass() : ina219_battery(0x41), ina219_solar(0x40)
 {
@@ -8,8 +7,14 @@ FuelGaugeClass::FuelGaugeClass() : ina219_battery(0x41), ina219_solar(0x40)
 void FuelGaugeClass::init()
 {
     Wire.begin();
-    ina219_battery.begin();
-    ina219_solar.begin();
+    if (!ina219_battery.begin())
+    {
+        Serial.println("Battery gauge (0x41) not found, its values are sent as null");
+    }
+    if (!ina219_solar.begin())
+    {
+        Serial.println("Solar gauge (0x40) not found, its values are sent as null");
+    }
     persist.begin("hyphen_power");
     float v = getVCell();
 
@@ -93,6 +98,13 @@ void FuelGaugeClass::_updateCalibration(float v, uint8_t cellCount)
     }
 }
 
+// A chip that is unplugged or broken leaves old memory in the value, which can look
+// like a healthy battery. NAN instead, which is sent as null.
+static float answered(Adafruit_INA219 &chip, float value)
+{
+    return chip.success() ? value : NAN;
+}
+
 float FuelGaugeClass::getVCell()
 {
     // Sample several times and take the median. The previous loop used the
@@ -103,22 +115,18 @@ float FuelGaugeClass::getVCell()
     float samples[SAMPLES];
     for (uint8_t i = 0; i < SAMPLES; i++)
     {
-        samples[i] = ina219_battery.getBusVoltage_V();
+        samples[i] = answered(ina219_battery, ina219_battery.getBusVoltage_V());
         delay(10); // allow the INA219 to settle between samples
     }
-    return hyphen::agg::median(samples, SAMPLES);
+    return hyphen::battery::voltageOf(samples, SAMPLES);
 }
 
 float FuelGaugeClass::getSolarVCell()
 {
-    float maxV = ina219_solar.getBusVoltage_V();
-    for (uint8_t i = 0; i < 2; i++)
+    float maxV = NAN;
+    for (uint8_t i = 0; i < 3; i++)
     {
-        float v = ina219_solar.getBusVoltage_V();
-        if (v > maxV)
-        {
-            maxV = v;
-        }
+        maxV = fmaxf(maxV, answered(ina219_solar, ina219_solar.getBusVoltage_V())); // skips NAN
         delay(10); // allow some time for the INA219 to stabilize
     }
     return maxV;
@@ -126,28 +134,28 @@ float FuelGaugeClass::getSolarVCell()
 
 float FuelGaugeClass::getShuntVoltage_mV()
 {
-    return ina219_battery.getShuntVoltage_mV();
+    return answered(ina219_battery, ina219_battery.getShuntVoltage_mV());
 }
 float FuelGaugeClass::getCurrent_mA()
 {
-    return ina219_battery.getCurrent_mA();
+    return answered(ina219_battery, ina219_battery.getCurrent_mA());
 }
 float FuelGaugeClass::getPower_mW()
 {
-    return ina219_battery.getPower_mW();
+    return answered(ina219_battery, ina219_battery.getPower_mW());
 }
 
 float FuelGaugeClass::getSolarShuntVoltage_mV()
 {
-    return ina219_solar.getShuntVoltage_mV();
+    return answered(ina219_solar, ina219_solar.getShuntVoltage_mV());
 }
 float FuelGaugeClass::getSolarCurrent_mA()
 {
-    return ina219_solar.getCurrent_mA();
+    return answered(ina219_solar, ina219_solar.getCurrent_mA());
 }
 float FuelGaugeClass::getSolarPower_mW()
 {
-    return ina219_solar.getPower_mW();
+    return answered(ina219_solar, ina219_solar.getPower_mW());
 }
 
 float FuelGaugeClass::normalizePercentage(float pct)
@@ -187,7 +195,7 @@ float FuelGaugeClass::getNormalizedSoC()
     float packV = getVCell();
     if (!hyphen::battery::plausible(packV))
     {
-        return 0.0f; // gauge missing; callers that act on this ask batteryPresent()
+        return NAN; // gauge missing, which must not look like an empty battery
     }
     uint8_t cells = _detectCellCount(packV);
     _updateCalibration(packV, cells);

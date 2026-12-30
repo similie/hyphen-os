@@ -26,14 +26,15 @@ public:
     // Call once at startup
     void init();
 
-    // Get per-cell voltage (just battery)
+    // Every value is NAN while its chip does not answer, and is then sent as null.
+
+    // Voltage of the whole battery
     float getVCell();
 
     // Get overall SoC (%) between floor and observed max
     float getNormalizedSoC();
 
-    // False when the gauge does not answer. The charge then reads 0, which must
-    // not be mistaken for an empty battery.
+    // False when the gauge does not answer. The charge is NAN then.
     bool batteryPresent();
 
     // Optionally override default floor/full per-cell voltages
