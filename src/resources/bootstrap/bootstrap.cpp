@@ -123,7 +123,7 @@ void Bootstrap::init()
 #endif
     Hyphen.variable("publicationInterval", &publishedInterval);
     Hyphen.variable("batterySleepThreshold", &batterySleepThresholdValue);
-    Hyphen.variable("timezone", &localTimezone);
+    Hyphen.variable("timezone", &localTimezoneHours);
     Hyphen.variable("lowPowerMode", &lowPowerMode);
 }
 
@@ -249,7 +249,7 @@ void Bootstrap::sendLowPowerModeToConfig(int val)
 void Bootstrap::sendTimezoneValueToConfig(int val)
 {
     EpromStruct config = getsavedConfig();
-    config.timezone = val;
+    config.timezone = hyphen::clock_offset::toSaved(val);
     putSavedConfig(config);
 }
 
@@ -280,10 +280,7 @@ int Bootstrap::setBatterySleepThreshold(String read)
 
 void Bootstrap::applyTimeZone()
 {
-    if (!validTimezone(localTimezone))
-    {
-        return;
-    }
+    localTimezoneHours = localTimezone / 60.0;
     Time.zone(localTimezone);
 }
 
@@ -296,21 +293,16 @@ int Bootstrap::setLowPowerMode(String read)
 
 int Bootstrap::setTimeZone(String read)
 {
-
-    int val = (int)atoi(read.c_str());
-    if (!validTimezone(val))
+    const int minutes = hyphen::clock_offset::parse(read.c_str());
+    if (minutes == hyphen::clock_offset::kInvalid)
     {
         return -1;
     }
-    localTimezone = val;
+    localTimezone = minutes;
     applyTimeZone();
-    sendTimezoneValueToConfig(localTimezone);
-    return val;
-}
-
-bool Bootstrap::validTimezone(int val)
-{
-    return val >= -12 && val <= 12;
+    Time.changeZone(minutes);
+    sendTimezoneValueToConfig(minutes);
+    return 1; // not the hours: -1 is a clock too
 }
 
 /**
@@ -938,7 +930,7 @@ EpromStruct Bootstrap::getsavedConfig()
     Persist.get((uint16_t)EPROM_ADDRESS, values);
     if (values.version != 1)
     {
-        values = {1, 1, TIMEZONE, 0, lowPowerMode};
+        values = {1, 1, hyphen::clock_offset::toSaved(TIMEZONE), 0, lowPowerMode};
     }
     return values;
 }
@@ -969,9 +961,10 @@ void Bootstrap::bootstrap()
     // a default version is 2 or 0 when instantiated.
     buildSendInterval((int)values.pub);
     buildSleepThreshold(values.sleep);
-    if (Utils::validConfigIdentity(values.version) && validTimezone(values.timezone))
+    const int savedTimezone = hyphen::clock_offset::fromSaved(values.timezone);
+    if (Utils::validConfigIdentity(values.version) && savedTimezone != hyphen::clock_offset::kInvalid)
     {
-        localTimezone = values.timezone;
+        localTimezone = savedTimezone;
         applyTimeZone();
     }
 
@@ -994,7 +987,7 @@ void Bootstrap::restoreDefaults()
 {
     // Persist.clear();
     buildSendInterval(DEFAULT_PUB_INTERVAL);
-    EpromStruct defObject = {1, publicationIntervalInMinutes, TIMEZONE, 0, lowPowerMode};
+    EpromStruct defObject = {1, publicationIntervalInMinutes, hyphen::clock_offset::toSaved(TIMEZONE), 0, lowPowerMode};
     putSavedConfig(defObject);
 }
 

@@ -23,7 +23,7 @@ void TimeClass::ensurePersist()
 
 float TimeClass::tzOffset()
 {
-    return tz;
+    return offsetMinutes / 60.0f;
 }
 
 bool TimeClass::storeTimeToPersist()
@@ -100,10 +100,19 @@ bool TimeClass::restoreTimeFromPersist()
     return true;
 }
 
-void TimeClass::zone(float timezone)
+void TimeClass::zone(int minutes)
 {
-    tz = timezone;
-    gmtOffset_sec = (long)(tz * 3600); // Converts hours to seconds
+    offsetMinutes = minutes;
+    zoneKnown = true;
+}
+
+void TimeClass::changeZone(int minutes)
+{
+    zone(minutes);
+    if (hasTime())
+    {
+        applyZone(minutes);
+    }
 }
 
 bool TimeClass::isSynced()
@@ -160,33 +169,27 @@ void TimeClass::setSystemTime(unsigned long unixTime)
     tv.tv_sec = unixTime;
     tv.tv_usec = 0; // Microseconds
     settimeofday(&tv, nullptr);
-    setTimezone(gmtOffset_sec / 3600);
+    applyZone(zoneKnown ? offsetMinutes : 0);
 }
 
-void TimeClass::setTimezone(float timezoneOffset)
+void TimeClass::applyZone(int minutes)
 {
-    int hours = static_cast<int>(timezoneOffset);
-    int minutes = static_cast<int>((timezoneOffset - hours) * 60);
-    char tz[10];
-    snprintf(tz, sizeof(tz), "UTC%+03d:%02d", -hours, minutes); // POSIX reversed sign
-    // snprintf(tz, sizeof(tz), "UTC-%02d:%02d", hours, minutes); // Reverse the sign
+    char tz[16];
+    hyphen::clock_offset::posix(minutes, tz, sizeof(tz));
     Serial.printf("Setting timezone to %s\n", tz);
     setenv("TZ", tz, 1);
     tzset();
 }
 
-void TimeClass::updateSystemTime(const struct tm &timeinfo, float timezoneOffset)
+void TimeClass::updateSystemTime(const struct tm &timeinfo)
 {
     struct tm mutableTimeinfo = timeinfo;
-    // Adjust the time based on the timezone offset
     time_t rawTime = mktime(&mutableTimeinfo);
     if (rawTime == -1)
     {
         Serial.println("Failed to convert timeinfo to time_t");
         return;
     }
-    // @todo verify this is correct in indo
-    // rawTime += static_cast<time_t>(timezoneOffset * 3600); // Adjust for timezone
     // Set the system time
     struct timeval now;
     now.tv_sec = rawTime;
@@ -198,7 +201,7 @@ void TimeClass::updateSystemTime(const struct tm &timeinfo, float timezoneOffset
     }
 
     // Configure the timezone environment variable
-    setTimezone(timezoneOffset);
+    applyZone(offsetMinutes);
     Log.noticeln("System time updated successfully");
 }
 
@@ -225,12 +228,14 @@ bool TimeClass::init(Connection &connection)
         float tzValue = 0;
         if (connection.getTime(timeinfo, tzValue))
         {
-            updateSystemTime(timeinfo, tz);
+            updateSystemTime(timeinfo);
             synced = true;
             return synced;
         }
 
-        configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
+        configTime(0, 0, ntpServer);
+        // configTime() sets a zone of its own, with the summer time of the USA.
+        applyZone(zoneKnown ? offsetMinutes : 0);
 
         if (getLocalTime(&timeinfo))
         {

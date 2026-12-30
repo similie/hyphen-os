@@ -8,7 +8,7 @@
 #include "resources/utils/utils.h"
 #define PRINT_MEMORY 1
 #define STORAGE_SIZE 8197
-static const int TIMEZONE = TIMEZONE_SET;
+static const int TIMEZONE = (int)(TIMEZONE_SET * 60); // minutes from UTC
 
 struct DeviceConfig
 {
@@ -35,7 +35,7 @@ struct EpromStruct
 {
     uint8_t version;
     uint8_t pub;
-    int timezone;
+    int timezone; // see clock_offset.h, toSaved()
     double sleep;
     int lowPowerMode;
 };
@@ -50,7 +50,8 @@ class Bootstrap
 {
 private:
     TaskHandle_t timeSyncHandle = nullptr;
-    int localTimezone = TIMEZONE;
+    int localTimezone = TIMEZONE; // minutes from UTC
+    double localTimezoneHours = TIMEZONE / 60.0;
     bool bootstrapped = false;
     uint8_t publicationIntervalInMinutes = DEFAULT_PUB_INTERVAL;
     double batterySleepThresholdValue = 0;
@@ -60,7 +61,6 @@ private:
     int lowPowerBeat = 1;
 
     String processorName = "";
-    bool validTimezone(int);
     void applyTimeZone();
     void pullRegistration();
     void addNewDeviceToStructure(DeviceStruct);

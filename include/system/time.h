@@ -20,6 +20,7 @@
 #include "Managers.h"
 #include "Connections.h"
 #include "system/persistence.h"
+#include "resources/utils/clock_offset.h"
 
 #define TIME_FORMAT_ISO8601_FULL "%Y-%m-%dT%H:%M:%S%z"
 class TimeClass
@@ -31,14 +32,13 @@ private:
     const char *serverAddress = "worldtimeapi.org";
     const char *resource = "/api/timezone/Etc/UTC";
     const char *ntpServer = "pool.ntp.org";
-    long gmtOffset_sec = 0;
-    const int daylightOffset_sec = 3600;
     void setSystemTime(unsigned long unixTime);
-    void setTimezone(float timezoneOffset);
+    void applyZone(int minutes);
     FileManager fm;
-    float tz = DEFAULT_TIMEZONE;
+    int offsetMinutes = (int)(DEFAULT_TIMEZONE * 60);
+    bool zoneKnown = false; // UTC until the saved settings were read
     const uint8_t UPDATE_ATTEMPS = 1;
-    void updateSystemTime(const struct tm &, float);
+    void updateSystemTime(const struct tm &);
     Persistence persist;
     bool persistReady = false;
     void ensurePersist(); // open the NVS namespace lazily (after nvs_flash_init)
@@ -51,7 +51,10 @@ private:
 
 public:
     TimeClass();
-    void zone(float);
+    // Minutes from UTC, used from the next time the clock is set.
+    void zone(int minutes);
+    // The same for a running clock, at once.
+    void changeZone(int minutes);
     bool isSynced();
     bool hasTime();
     String format(String, const char *);
