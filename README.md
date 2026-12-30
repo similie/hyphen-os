@@ -76,6 +76,15 @@ Hyphen Ecosystem Overview
    - Stream telemetry
 6. Optional: Forwarders + Decoders route data to other systems using Command Center.
 
+### Smaller messages
+
+Readings and heartbeats go out as JSON. Call the function `setMessagePack` with `1` and they go out
+as [MessagePack](https://msgpack.org) on the same topics, which is about a quarter smaller. The
+device remembers it, the variable `messagePack` tells it, and `0` goes back to JSON.
+
+The API of Hyphen Command Center reads both from version 2.0.2, so update that first. Numbers of up
+to six digits arrive exactly as in JSON.
+
 # Getting Started (Quick Flash Guide)
 
 User Hyphen Command Center to Flash your device

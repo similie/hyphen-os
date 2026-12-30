@@ -1,5 +1,6 @@
 #include "Hyphen.h"
 #include "version.h"
+#include "resources/utils/packing.h"
 
 constexpr ConnectionType CONNECTION_TYPE_VALUE =
     static_cast<ConnectionType>(CONNECTION_TYPE);
@@ -201,45 +202,59 @@ bool HyphenClass::publish(const char *topic, uint8_t *buf, size_t length)
     return hyphen.publishTopic(topic, buf, length);
 }
 
+bool HyphenClass::packs()
+{
+    if (packing < 0)
+    {
+#ifdef COMPRESSED_PUBLISH
+        bool on = true;
+#else
+        bool on = false;
+#endif
+        publishing.get("packed", on);
+        packing = on ? 1 : 0;
+    }
+    return packing == 1;
+}
+
+bool HyphenClass::pack(bool on)
+{
+    if (!publishing.put("packed", on))
+    {
+        return false;
+    }
+    packing = on ? 1 : 0;
+    return true;
+}
+
+bool HyphenClass::send(const char *topic, const String &payload, bool confirmed)
+{
+    std::vector<uint8_t> packed;
+    if (packs())
+    {
+        packed = hyphen::packing::pack(payload.c_str());
+    }
+    uint8_t *data = packed.empty() ? (uint8_t *)payload.c_str() : packed.data();
+    const size_t length = packed.empty() ? payload.length() : packed.size();
+    Log.noticeln("Sending to %s, %d bytes for %d: %s", topic, (int)length, (int)payload.length(), payload.c_str());
+#ifdef HYPHEN_CONNECT_RECEIPTS
+    if (confirmed)
+    {
+        return this->hyphen.publishConfirmed(topic, data, length);
+    }
+#endif
+    // HyphenConnect before 1.3.0 can't ask for a receipt
+    return this->hyphen.publishTopic(topic, data, length);
+}
+
 bool HyphenClass::compressPublish(String topic, String payload)
 {
-    // mqttClient.publish_P
-    const size_t JSON_LEN = payload.length();
-    const size_t BUF_LEN = JSON_LEN + /*some extra*/ 16;
-    JsonDocument doc;
-    deserializeJson(doc, payload);
-    uint8_t *buf = new uint8_t[BUF_LEN];
-    size_t len = serializeMsgPack(doc.as<JsonVariantConst>(), buf, BUF_LEN);
-    Log.noticeln("Publishing to topic: %s, %s, size: %d of %d", topic.c_str(), payload.c_str(), len, JSON_LEN);
-    bool published = hyphen.publishTopic(topic.c_str(), buf, len);
-    delete[] buf;
-    return published;
+    return send(topic.c_str(), payload, false);
 }
 
 bool HyphenClass::deliver(const String &topic, const String &payload)
 {
-#ifndef HYPHEN_CONNECT_RECEIPTS
-    // HyphenConnect before 1.3.0 can't ask for a receipt
-#ifdef COMPRESSED_PUBLISH
-    return compressPublish(topic, payload);
-#else
-    return publish(topic, payload);
-#endif
-#else
-    Log.noticeln("Delivering to %s: %s", topic.c_str(), payload.c_str());
-#ifdef COMPRESSED_PUBLISH
-    JsonDocument doc;
-    if (deserializeJson(doc, payload))
-    {
-        return false;
-    }
-    std::vector<uint8_t> packed(measureMsgPack(doc));
-    serializeMsgPack(doc, packed.data(), packed.size());
-    return hyphen.publishConfirmed(topic.c_str(), packed.data(), packed.size());
-#else
-    return hyphen.publishConfirmed(topic.c_str(), (uint8_t *)payload.c_str(), payload.length());
-#endif
-#endif
+    return send(topic.c_str(), payload, true);
 }
 
 HyphenConnect &HyphenClass::hyConnect()

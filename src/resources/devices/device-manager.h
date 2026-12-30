@@ -143,6 +143,8 @@ private:
     int showDevices(String value);
     int clearAllDevices(String value);
     int setWifi(String value);
+    int setMessagePack(String value);
+    bool messagePack = false;
     int setApn(String value);
     int setSimPin(String value);
     bool recommendReboot(unsigned int);

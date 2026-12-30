@@ -8,11 +8,7 @@ class LocalProcessor : public Processor
 {
 private:
     const bool HAS_HEARTBEAT = true;
-#ifdef COMPRESSED_PUBLISH
-    const char *SEND_EVENT_NAME = "Hy/Post/Gold";
-#else
     const char *SEND_EVENT_NAME = "Hy/Post/Black";
-#endif
     const char *SEND_EVENT_MAINTENANCE = "Hy/Post/Maintain";
     const char *SEND_EVENT_HEARTBEAT = "Hy/Post/Heartbeat";
     void manageManualModel();

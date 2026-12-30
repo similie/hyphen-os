@@ -142,6 +142,9 @@ void DeviceManager::init()
     // apply delay to see the devices bootstrapping
     // in the serial console
 
+    // First: HyphenConnect only takes so many functions, and without this one a
+    // device could never be updated again.
+    ota.setup();
     Blue.init(&Hyphen);
     Blue.provideDevices([this]()
                         {
@@ -194,7 +197,6 @@ void DeviceManager::init()
     Log.noticeln("Setting Cloud Functions");
     // delay(2000);
     setCloudFunctions();
-    ota.setup();
     Log.noticeln("Clearing Array");
     // delay(2000);
     clearArray();
@@ -499,11 +501,7 @@ void DeviceManager::heartbeat()
     }
     String artery = blood->pump();
     Utils::log("SENDING_HEARTBEAT", artery);
-#ifdef COMPRESSED_PUBLISH
     processor->compressPublish(processor->getHeartbeatTopic(), Utils::storage.sanitize(artery.c_str()));
-#else
-    processor->publish(processor->getHeartbeatTopic(), Utils::storage.sanitize(artery.c_str()));
-#endif
 }
 
 /**
@@ -1035,6 +1033,21 @@ void DeviceManager::setCloudFunctions()
     Hyphen.function("setApn", &DeviceManager::setApn, this);
     Hyphen.function("setSimPin", &DeviceManager::setSimPin, this);
     Hyphen.function("setWifi", &DeviceManager::setWifi, this);
+    messagePack = Hyphen.packs();
+    Hyphen.function("setMessagePack", &DeviceManager::setMessagePack, this);
+    Hyphen.variable("messagePack", &messagePack);
+}
+
+// 1 sends MessagePack, 0 sends JSON. The server needs version 2.0.2 of the API.
+int DeviceManager::setMessagePack(String value)
+{
+    value.trim();
+    if ((value != "0" && value != "1") || !Hyphen.pack(value == "1"))
+    {
+        return -1;
+    }
+    messagePack = value == "1";
+    return 1;
 }
 
 int DeviceManager::setWifi(String value)

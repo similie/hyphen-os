@@ -13,6 +13,7 @@
 #ifndef CONNECTION_TYPE
 #define CONNECTION_TYPE 1
 #endif
+#include <atomic>
 #include <map>
 #include <functional>
 #include "timer.h"
@@ -39,6 +40,10 @@ private: // Map to store function names and corresponding std::function objects
         int value;
     };
     std::list<BoolVariable> boolVariables; // list: addresses must stay valid
+    Persistence publishing{"hyphen_publish"};
+    // Kept here because two tasks send: only the first call reads the flash.
+    std::atomic<int8_t> packing{-1};
+    bool send(const char *topic, const String &payload, bool confirmed);
     void refreshBoolVariables();
 
 public:
@@ -95,6 +100,11 @@ public:
     void reset();
     bool publish(String, String);
     bool publish(const char *, uint8_t *, size_t);
+    // Readings and heartbeats go out as MessagePack instead of JSON. The device
+    // remembers it. COMPRESSED_PUBLISH is what counts until somebody chose.
+    bool packs();
+    bool pack(bool on);
+    // For heartbeats: packed when that is on.
     bool compressPublish(String topic, String payload);
     // For readings: true only when the broker confirmed that it has the message.
     // It waits for that, so never call it from a cloud function.

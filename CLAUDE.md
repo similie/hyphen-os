@@ -39,7 +39,7 @@ cd tests-native && pio test -e native      # run all host unit tests
 
 - **Why `tests-native/`:** the firmware `platformio.ini` is gitignored/generated, and `pio test -c <file>` doesn't propagate a custom config across multiple suites. So the native env lives in its own committed project, `tests-native/platformio.ini` (force-un-ignored in `.gitignore`), with `test_dir` pointing back at the shared `test/native/` tree.
 - **Layout:** suites in `test/native/test_*/test_main.cpp`; shims in `test/native/shims/` (Arduino `String`, `millis()` via `test_clock.h`, no-op Log/Ticker/FreeRTOS). CI runs them via `.github/workflows/native-tests.yml`.
-- **What's testable on host:** dependency-free pure logic only. Add such logic as small headers under `src/resources/utils/` and call them from production code. Current units: `timing.h` (rollover-safe `timedOut`/`elapsed`, used by `waitForTrue` et al.), `aggregation.h` (`median`/`maximum`), `watchdog_policy.h`, `battery_policy.h` (cell count, percent), `offline_store.h` (what a read from the stored-readings file means), `ota_policy.h` (stalled update, new image on trial), `pin_policy.h` (which GPIOs a device may use), `sensor_math.h`, `ble_protocol.h` and `ble_commands.h`. Hardware/network paths (SDI-12, MQTT, modem, persistence) stay on-device.
+- **What's testable on host:** dependency-free pure logic only. Add such logic as small headers under `src/resources/utils/` and call them from production code. Current units: `timing.h` (rollover-safe `timedOut`/`elapsed`, used by `waitForTrue` et al.), `aggregation.h` (`median`/`maximum`), `watchdog_policy.h`, `battery_policy.h` (cell count, percent), `offline_store.h` (what a read from the stored-readings file means), `packing.h` (JSON as MessagePack), `ota_policy.h` (stalled update, new image on trial), `pin_policy.h` (which GPIOs a device may use), `sensor_math.h`, `ble_protocol.h` and `ble_commands.h`. Hardware/network paths (SDI-12, MQTT, modem, persistence) stay on-device.
 - **On-device / integration** verification (boot with no network, stuck-sensor timeouts, reconnect behavior) is done by flashing a board and watching serial — see `/run` and `/verify`.
 
 ## Configuration is gitignored — start from the example
@@ -52,7 +52,7 @@ cd tests-native && pio test -e native      # run all host unit tests
 - `HYPHEN_THREADED` — run the publisher on its own FreeRTOS task (see Threading below)
 - `DEVICE_PUBLIC_ID` — the device's identity on the MQTT network
 - `BOARD_HAS_PSRAM` / `CONFIG_SPIRAM_USE_CAPS_ALLOC` — required; mbedtls is routed to PSRAM
-- `COMPRESSED_PUBLISH` — switches the publish topic and enables payload compression
+- `COMPRESSED_PUBLISH` — readings and heartbeats go out as MessagePack until somebody chooses with the function `setMessagePack` (`packing.h`)
 - `HYPHEN_DEBUG` — `1` (default) logs to the console and SD card; set `0` for field devices
 - `HYPHEN_BATTERY_CELLS` — `0` (default) detects 1–3 cells in series; set it when the pack is known
 - `FLOW_METER_MAX_HZ` — `12` (default); more pulses per second than this count as noise and are ignored
