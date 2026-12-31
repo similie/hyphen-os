@@ -125,7 +125,7 @@ You may optionally include a chain root such as Let's Encrypt:
 
 ```ini
 [env:esp32dev]
-platform = espressif32
+platform = espressif32@6.12.0
 board = esp32dev
 framework = arduino
 monitor_speed = 115200
@@ -141,8 +141,8 @@ board_build.embed_txtfiles =
   src/certs/isrgrootx1.pem
 
 lib_deps =
-  guernica0131/HyphenConnect@^1.0.9
-  envirodiy/SDI-12@2.1.4
+  guernica0131/HyphenConnect@^1.4.0
+  https://github.com/similie/Arduino-SDI-12.git#v2.3.3
   emanuelefeola/ArduinoHttpClient@^0.5.0
   ArduinoJson@^7.4.2
   https://github.com/similie/Adafruit-VC0706-Serial-Camera-Library
