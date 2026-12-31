@@ -141,7 +141,7 @@ board_build.embed_txtfiles =
   src/certs/isrgrootx1.pem
 
 lib_deps =
-  guernica0131/HyphenConnect@^1.4.0
+  guernica0131/HyphenConnect@^1.4.1
   https://github.com/similie/Arduino-SDI-12.git#v2.3.3
   emanuelefeola/ArduinoHttpClient@^0.5.0
   ArduinoJson@^7.4.2
