@@ -183,8 +183,9 @@ void LocalProcessor::parseMessage(String data, char *topic)
 void LocalProcessor::loop()
 {
     // #ifndef HYPHEN_THREADED
-    // Reconnects, the 90 s internet check and cloud callbacks all run in here, on
-    // the main loop, and a modem with poor coverage can hold it for minutes.
+    // Cloud callbacks and the look at the connection run in here, on the main loop.
+    // HyphenConnect repairs a broken connection in the background, so that readings
+    // go on. What can still take long is the modem's own check of the internet.
     WatchdogClass::Busy busy(Watchdog);
     Hyphen.process();
     // #endif

@@ -381,7 +381,8 @@ void DeviceManager::processTimers()
         publish();
     }
 
-    if (processor->hasHeartbeat() && boots.heartbeatTimerFunc())
+    // One that comes due without a connection waits for it, instead of being skipped.
+    if (processor->hasHeartbeat() && boots.heartbeatTimerFunc() && processor->isConnected())
     {
         boots.setHeartbeatTimer(false);
         heartbeat();
