@@ -78,7 +78,7 @@ void HeartBeat::setCellDeets(JsonObject &writer)
     writer["ccid"] = cellConn.getSimCCID();
     writer["temp"] = cellConn.getTemperature();
     writer["sig"] = cellConn.getSignalQuality();
-    writer["modem"] = cellConn.getModem().getModemModel();
+    writer["modem"] = cellConn.getModemModel();
     writer["net"] = cellConn.getNetworkMode();
 }
 void HeartBeat::setNetwordDeets(JsonObject &writer)
