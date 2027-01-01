@@ -63,7 +63,7 @@ The private part is made inside AWS KMS and never leaves it. It costs about one 
    | | I acknowledge that this template may create IAM resources | tick it |
 
    Then **Submit**, and wait for `CREATE_COMPLETE`. If it says that the identity provider exists already, delete the stack and do it again with **GitHubIsKnown** set to `yes`.
-4. Copy `RoleForGitHub` and `Region` from the tab **Outputs**.
+4. Open the tab **Outputs**. Copy the value next to `RoleForGitHub` (it starts with `arn:aws:iam::` and has `:role/` in it) and the one next to `Region`.
 5. Open **KMS, Customer managed keys, hyphen-firmware, Public key** and copy the public key.
 
 Nobody else in the account can sign with this key, not even an administrator, without changing the policy of the key first.
@@ -82,10 +82,10 @@ Put both public keys into `include/system/firmware-keys.h` and commit that. They
 
 ### 4. Tell GitHub
 
-In the settings of the repository:
+In the settings of the repository, and before the workflow runs for the first time. If the environment is missing then, GitHub makes one by itself, and that one signs without asking anybody.
 
 1. **Environments, New environment**, called `firmware`. Switch on **Required reviewers** and add yourself. Under **Deployment branches and tags** allow only `main`.
-2. In this environment, add the secret `FIRMWARE_ROLE` with the value of `RoleForGitHub`.
+2. Add the secret `FIRMWARE_ROLE` with the value of `RoleForGitHub`, in this environment or for the whole repository. Both work: AWS only accepts the role from a job in this environment.
 3. **Secrets and variables, Actions, Variables**: add `FIRMWARE_REGION` with the value of `Region`.
 
 ## Make a release
