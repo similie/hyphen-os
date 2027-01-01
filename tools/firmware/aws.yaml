@@ -27,7 +27,7 @@ Resources:
   GitHub:
     Type: AWS::IAM::OIDCProvider
     Condition: AddGitHub
-    DeletionPolicy: Retain
+    DeletionPolicy: RetainExceptOnCreate
     Properties:
       Url: https://token.actions.githubusercontent.com
       ClientIdList: [sts.amazonaws.com]
@@ -55,7 +55,7 @@ Resources:
   Key:
     Type: AWS::KMS::Key
     # Boards in the field trust this key for years. Deleting the stack must not delete it.
-    DeletionPolicy: Retain
+    DeletionPolicy: RetainExceptOnCreate
     UpdateReplacePolicy: Retain
     Properties:
       Description: Signs the finished Hyphen firmware

@@ -49,8 +49,20 @@ You do this once. It needs two keys, so that losing one is no disaster: a daily 
 The private part is made inside AWS KMS and never leaves it. It costs about one dollar a month.
 
 1. Sign in to the AWS console with an account that may change IAM, and choose your region.
-2. Open **CloudFormation, Create stack, With new resources**, upload `tools/firmware/aws.yaml`, and call the stack `hyphen-firmware`. Your own copy of HyphenOS? Put your repository into the field **Repository**.
-3. Confirm that it may create IAM resources, and create it. If it says that the identity provider exists already, delete the stack and do it again with **GitHubIsKnown** set to `yes`.
+2. Open **CloudFormation, Create stack, With new resources (standard)**, choose **Upload a template file**, and take `tools/firmware/aws.yaml`.
+3. Fill in the pages:
+
+   | Page | Field | Value |
+   | --- | --- | --- |
+   | Specify stack details | Stack name | `hyphen-firmware` |
+   | | Repository | `similie/hyphen-os`, or your own copy of it |
+   | | GitHubIsKnown | `no`. Only `yes` if **IAM, Identity providers** lists `token.actions.githubusercontent.com` already |
+   | Configure stack options | Tags | leave empty |
+   | | Permissions, IAM role | leave empty, it then uses the rights of your own login |
+   | | Everything else | leave as it is |
+   | | I acknowledge that this template may create IAM resources | tick it |
+
+   Then **Submit**, and wait for `CREATE_COMPLETE`. If it says that the identity provider exists already, delete the stack and do it again with **GitHubIsKnown** set to `yes`.
 4. Copy `RoleForGitHub` and `Region` from the tab **Outputs**.
 5. Open **KMS, Customer managed keys, hyphen-firmware, Public key** and copy the public key.
 
