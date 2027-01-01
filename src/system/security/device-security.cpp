@@ -1,5 +1,6 @@
 #include "system/device-security.h"
 #include "resources/utils/ble_protocol.h"
+#include "OwnSettings.h"
 
 static String base64UrlEncode_(const uint8_t *data, size_t len)
 {
@@ -90,16 +91,14 @@ static void mbedErrToString(int ret, char *out, size_t outLen)
     mbedtls_strerror(ret, out, outLen);
 }
 
-static bool initPkFromEmbedded_(mbedtls_pk_context &pk)
+static bool initPrivateKey_(mbedtls_pk_context &pk)
 {
     mbedtls_pk_init(&pk);
 
-    const uint8_t *priv_start = _binary_src_certs_private_key_pem_start;
-    const size_t priv_len = (size_t)(_binary_src_certs_private_key_pem_end - _binary_src_certs_private_key_pem_start);
-
-    // Note: parse_key expects the PEM buffer to include null terminator in some builds.
-    // Many embedded linkers include it; if not, mbedtls still usually parses fine.
-    const int ret = mbedtls_pk_parse_key(&pk, priv_start, priv_len, nullptr, 0);
+    size_t length = 0;
+    const char *pem = hyphen::own::Settings::get().text("key", &length);
+    // the 0 at the end counts too
+    const int ret = mbedtls_pk_parse_key(&pk, (const unsigned char *)pem, length + 1, nullptr, 0);
     if (ret != 0)
     {
         char buf[128];
@@ -164,7 +163,7 @@ bool DeviceSecurity::signSha256ToBase64(const String &message, String &outSigB64
 
     // Load private key
     mbedtls_pk_context pk;
-    if (!initPkFromEmbedded_(pk))
+    if (!initPrivateKey_(pk))
         return false;
 
     // RNG (required for many sign operations)
@@ -229,9 +228,9 @@ bool DeviceSecurity::signToBase64(const String &message, String &outSigB64)
 
 bool DeviceSecurity::bluetoothCodeDigest(const String &deviceId, const uint8_t *nonce, size_t nonceLen, uint8_t out[32])
 {
-    const char *pem = (const char *)_binary_src_certs_private_key_pem_start;
-    const size_t pemLen = (size_t)(_binary_src_certs_private_key_pem_end - _binary_src_certs_private_key_pem_start);
-    std::string secret = hyphen::ble::pemBody(pem, pemLen);
+    size_t length = 0;
+    const char *pem = hyphen::own::Settings::get().text("key", &length);
+    std::string secret = hyphen::ble::pemBody(pem, length);
     if (secret.empty())
     {
         return false;

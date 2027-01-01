@@ -35,13 +35,6 @@
 #endif
 // extern const uint8_t _binary_src_certs_isrgrootx1_pem_start[] asm("_binary_src_certs_isrgrootx1_pem_start");
 // extern const uint8_t _binary_src_certs_isrgrootx1_pem_end[] asm("_binary_src_certs_isrgrootx1_pem_end");
-// Externs for your embedded certs
-extern const uint8_t _binary_src_certs_device_cert_pem_start[] asm("_binary_src_certs_device_cert_pem_start");
-extern const uint8_t _binary_src_certs_device_cert_pem_end[] asm("_binary_src_certs_device_cert_pem_end");
-
-extern const uint8_t _binary_src_certs_private_key_pem_start[] asm("_binary_src_certs_private_key_pem_start");
-extern const uint8_t _binary_src_certs_private_key_pem_end[] asm("_binary_src_certs_private_key_pem_end");
-
 class OTACrypto
 {
 public:
@@ -52,10 +45,10 @@ public:
         mbedtls_x509_crt cert;
         mbedtls_x509_crt_init(&cert);
 
-        const uint8_t *cert_start = _binary_src_certs_device_cert_pem_start;
-        size_t cert_len = _binary_src_certs_device_cert_pem_end - _binary_src_certs_device_cert_pem_start;
-
-        ret = mbedtls_x509_crt_parse(&cert, cert_start, cert_len);
+        size_t certLength = 0;
+        const char *pem = hyphen::own::Settings::get().text("cert", &certLength);
+        // the 0 at the end counts too
+        ret = mbedtls_x509_crt_parse(&cert, (const unsigned char *)pem, certLength + 1);
         if (ret != 0)
         {
             Serial.printf("❌ x509_crt_parse failed: -0x%04x\n", -ret);
@@ -111,10 +104,9 @@ public:
         mbedtls_pk_context pk;
         mbedtls_pk_init(&pk);
 
-        const uint8_t *priv_start = _binary_src_certs_private_key_pem_start;
-        size_t priv_len = _binary_src_certs_private_key_pem_end - _binary_src_certs_private_key_pem_start;
-
-        ret = mbedtls_pk_parse_key(&pk, priv_start, priv_len, NULL, 0);
+        size_t keyLength = 0;
+        const char *pem = hyphen::own::Settings::get().text("key", &keyLength);
+        ret = mbedtls_pk_parse_key(&pk, (const unsigned char *)pem, keyLength + 1, NULL, 0);
         if (ret != 0)
         {
             char buf[128];
@@ -198,6 +190,8 @@ private:
     bool trialChecked = false; // image state read since boot
     bool onTrial = false;      // running a new image that is not confirmed yet
     void judgeNewImage();
+    bool settingsSaved = false; // tried once since boot
+    void saveSettings();
     void reportLastUpdate();
     // Where a build was written. Carries the build ID as well, because an older
     // release in between leaves this record behind when it updates.
@@ -221,8 +215,8 @@ private:
     void parseDetailsAndSendUpdate();
     static void runUpdateCallback(OTAUpdate *);
     // SecureClient sslClient
-    const String mqttTopic = String(MQTT_TOPIC_BASE) + "Config/OTA/" + Hyphen.deviceID();
-    const String ackTopic = String(MQTT_TOPIC_BASE) + "Config/OTA/ack/" + Hyphen.deviceID();
+    const String mqttTopic = String(hyphen::own::text("topics")) + "Config/OTA/" + Hyphen.deviceID();
+    const String ackTopic = String(hyphen::own::text("topics")) + "Config/OTA/ack/" + Hyphen.deviceID();
     int onUpdateMessage(String);
     void downloadAndUpdate(const char *, const char *, const char *, uint16_t, const char *buildid);
     Client &getClient(uint16_t);

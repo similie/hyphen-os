@@ -73,6 +73,7 @@ void setup()
   Serial.printf("[BOOT] reset=%s boots=%lu time restored=%d hasTime=%d unix=%lu\n",
                 hyphen::boot::resetReasonStr(), hyphen::boot::bootCount(),
                 timeRestored, Time.hasTime(), (unsigned long)Time.now());
+  Serial.printf("[BOOT] settings of this board: %s\n", hyphen::own::Settings::get().source());
   delay(1000); // wait for the system to settle
 #ifdef BUILD_TIMESTAMP
   if (!Time.hasTime())

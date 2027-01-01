@@ -19,16 +19,19 @@
 #include "timer.h"
 #include "system/modules.h"
 #include "HyphenConnect.h"
+#ifndef HYPHEN_CONNECT_OWN_SETTINGS
+#error "This HyphenOS needs HyphenConnect 1.5.0 or newer. Change it under lib_deps in platformio.ini."
+#endif
 
 class HyphenClass
 {
 private: // Map to store function names and corresponding std::function objects
-    const String thisDeviceId = String(DEVICE_PUBLIC_ID);
+    const String thisDeviceId = String(hyphen::own::text("id"));
     std::map<std::string, std::function<int(const std::string &)>>
         functions;
     HyphenConnect hyphen;
-    String timeConfigTopic = String(MQTT_TOPIC_BASE) + "Config/" + thisDeviceId + "/Time";
-    String timeConfigRequestTopic = String(MQTT_TOPIC_BASE) + "Config/Time";
+    String timeConfigTopic = String(hyphen::own::text("topics")) + "Config/" + thisDeviceId + "/Time";
+    String timeConfigRequestTopic = String(hyphen::own::text("topics")) + "Config/Time";
     bool unsubscribeTimeConfig = false;
 
     // The library can only read whole ints. Registering a bool by casting its

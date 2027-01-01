@@ -44,6 +44,19 @@ void OTAUpdate::judgeNewImage()
     }
 }
 
+// The values of this board are kept outside the firmware as well, so that a firmware for
+// all boards can take over. A new image has to prove itself first: the one it would be
+// rolled back to may depend on what is there.
+void OTAUpdate::saveSettings()
+{
+    if (settingsSaved || !trialChecked || onTrial)
+    {
+        return;
+    }
+    settingsSaved = true;
+    hyphen::own::Settings::get().keep();
+}
+
 // After an update the first connection reports how it went. The build ID alone
 // can't tell: after a rollback the OLD firmware finds it and used to report
 // "complete". So the partition that was written is stored as well.
@@ -81,6 +94,7 @@ bool OTAUpdate::stalled()
 void OTAUpdate::loop()
 {
     judgeNewImage();
+    saveSettings();
 
     if (!persistenceInitialized && Hyphen.ready())
     {

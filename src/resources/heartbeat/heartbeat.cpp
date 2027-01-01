@@ -35,6 +35,9 @@ void HeartBeat::setSystemDeets(JsonObject &writer)
     // whether the hardware watchdog / brownout is firing in the field.
     writer["rst"] = hyphen::boot::resetReasonStr();
     writer["boots"] = (long)hyphen::boot::bootCount();
+    // The board has its id, certificates and WiFi outside the firmware, so it can take
+    // one that was built for all boards.
+    writer["own"] = hyphen::own::Settings::get().kept();
 }
 void HeartBeat::setPowerDeets(JsonObject &writer)
 {

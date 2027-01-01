@@ -218,11 +218,10 @@ const char *Configurator::refusal(String configurationStore[], bool adding)
     case gps_device:
         return "the driver writes to the modem's serial port and reports nothing";
     case video_capture:
-#if CONNECTION_TYPE == 1 || CONNECTION_TYPE == 3
-        return "the camera uses the modem's serial port";
-#else
-        return nullptr;
-#endif
+    {
+        const long connection = hyphen::own::number("connection");
+        return connection == 1 || connection == 3 ? "the camera uses the modem's serial port" : nullptr;
+    }
     case rain_gauge:
         return adding ? "the driver never counts tips, it would always report 0" : nullptr;
     case flow_meter:

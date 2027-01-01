@@ -1,11 +1,17 @@
 #include "Hyphen.h"
 #include "version.h"
 #include "resources/utils/packing.h"
+#include "system/socket-config.h"
 
-constexpr ConnectionType CONNECTION_TYPE_VALUE =
-    static_cast<ConnectionType>(CONNECTION_TYPE);
+// What a board has of its own besides the values that HyphenConnect knows. A firmware
+// for all boards finds them in the record of the board, see OwnSettings.h there.
+void ownSettingsToo(hyphen::own::BuiltIn &values)
+{
+    values.add("connection", (long)CONNECTION_TYPE);
+    SocketConfig::addTo(values);
+}
 
-HyphenClass::HyphenClass() : hyphen(CONNECTION_TYPE_VALUE)
+HyphenClass::HyphenClass() : hyphen(static_cast<ConnectionType>(hyphen::own::number("connection")))
 {
 }
 void HyphenClass::refreshBoolVariables()

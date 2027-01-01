@@ -8,16 +8,13 @@
 #include <mbedtls/sha256.h>
 #include <mbedtls/error.h>
 
-// Embedded private key symbols (same style as your OTA)
-extern const uint8_t _binary_src_certs_private_key_pem_start[] asm("_binary_src_certs_private_key_pem_start");
-extern const uint8_t _binary_src_certs_private_key_pem_end[] asm("_binary_src_certs_private_key_pem_end");
-
+// The public certificates that web servers are checked against, inside the firmware
 extern const uint8_t _binary_src_certs_isrgrootx1_pem_start[] asm("_binary_src_certs_isrgrootx1_pem_start");
 extern const uint8_t _binary_src_certs_isrgrootx1_pem_end[] asm("_binary_src_certs_isrgrootx1_pem_end");
 class DeviceSecurity
 {
 public:
-    // Signs a message using the embedded device private key (PEM).
+    // Signs a message using the private key of this board (PEM).
     static String makePayloadId(const String &deviceId);
     // Output is base64 signature.
     static bool signToBase64(const String &message, String &outSigB64);

@@ -85,6 +85,18 @@ device remembers it, the variable `messagePack` tells it, and `0` goes back to J
 The API of Hyphen Command Center reads both from version 2.0.2, so update that first. Numbers of up
 to six digits arrive exactly as in JSON.
 
+### What belongs to one board
+
+The id, the certificates, the broker, the WiFi and the other settings of a board are also kept
+outside the firmware, in a record at the end of the file area. It is written twice, with checksums,
+and stays when the firmware is updated. A new firmware writes it only after it has reached the
+server, so that going back to the one before always works.
+
+With that, one firmware can serve all boards: built without `DEVICE_PUBLIC_ID` and without the
+device's certificates, it takes everything from the record. The heartbeat says in `sys.own` whether
+a board has its record. Built for one board, as below, HyphenOS works as before. The last 32 KB of
+the file area belong to the record, so keep no files of your own there.
+
 # Getting Started (Quick Flash Guide)
 
 User Hyphen Command Center to Flash your device
@@ -141,7 +153,7 @@ board_build.embed_txtfiles =
   src/certs/isrgrootx1.pem
 
 lib_deps =
-  guernica0131/HyphenConnect@^1.4.1
+  guernica0131/HyphenConnect@^1.5.0
   https://github.com/similie/Arduino-SDI-12.git#v2.3.3
   emanuelefeola/ArduinoHttpClient@^0.5.0
   ArduinoJson@^7.4.2

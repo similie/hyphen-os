@@ -4,12 +4,12 @@
 
 // ---------- ctor/dtor ----------
 IPCamera::IPCamera()
-    : _sockCfg(SocketConfig::fromBuildFlags()),
+    : _sockCfg(SocketConfig::ofThisBoard()),
       _tunnel(_sockCfg) {}
 
 IPCamera::IPCamera(Bootstrap *boots)
     : _boots(boots),
-      _sockCfg(SocketConfig::fromBuildFlags()),
+      _sockCfg(SocketConfig::ofThisBoard()),
       _tunnel(_sockCfg) {}
 
 IPCamera::~IPCamera() {}

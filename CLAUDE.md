@@ -62,6 +62,8 @@ TLS certs must be named **exactly** `src/certs/root-ca.pem`, `device-cert.pem`, 
 
 The custom 16MB partition table is `part_16mb_app.csv` (dual OTA app slots + SPIFFS).
 
+**Never use those macros or the embedded certificates directly in code.** Ask `hyphen::own::text("id")` and the like (HyphenConnect's `OwnSettings.h`): in a firmware for all boards the macros are empty and the values come from the record at the end of the file area. HyphenOS adds its own names in `ownSettingsToo()` (`Hyphen.cpp`). `OTAUpdate::saveSettings()` writes the record, and only when no new image is on trial. Nothing may mount or format SPIFFS.
+
 ## Architecture
 
 `main.cpp` is deliberately tiny: it installs a PSRAM-backed mbedtls allocator, starts the `Watchdog`, restores time, then hands everything to two globals — `LocalProcessor processor` and `DeviceManager manager`. `setup()` calls `manager.init()`; `loop()` only calls `Watchdog.loop()` + `manager.loop()`. All real work lives below.
