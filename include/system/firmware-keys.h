@@ -18,6 +18,11 @@ constexpr const char *FIRMWARE_KEYS[] = {
 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEy7LYyA1MEh7X1FOZCndr9JRtcMl0
 9OrPg4mYTDzeUfYnE6ZSwizCzaJsGRCtwxKL9QaPw2ZHIKUqjv93Rh2NRg==
 -----END PUBLIC KEY-----)",
+    // the spare one, kept offline
+    R"(-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEA/gNwNh+Ly9tRAMccNEtPE02T02z
+pBskWaoOuaLHKWDNkpFVZ6rldEPhLlivbahcv1n/EXZqjYY3tqC8loHzCg==
+-----END PUBLIC KEY-----)",
     nullptr, // stays last
 };
 
