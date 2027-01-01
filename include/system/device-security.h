@@ -9,8 +9,14 @@
 #include <mbedtls/error.h>
 
 // The public certificates that web servers are checked against, inside the firmware
+#ifdef HYPHEN_FINISHED_FIRMWARE
+// built from what is in the repository, without src/certs
+extern const uint8_t _binary_src_certs_isrgrootx1_pem_start[] asm("_binary_data_isrgrootx1_pem_start");
+extern const uint8_t _binary_src_certs_isrgrootx1_pem_end[] asm("_binary_data_isrgrootx1_pem_end");
+#else
 extern const uint8_t _binary_src_certs_isrgrootx1_pem_start[] asm("_binary_src_certs_isrgrootx1_pem_start");
 extern const uint8_t _binary_src_certs_isrgrootx1_pem_end[] asm("_binary_src_certs_isrgrootx1_pem_end");
+#endif
 class DeviceSecurity
 {
 public:

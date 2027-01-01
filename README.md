@@ -97,6 +97,14 @@ device's certificates, it takes everything from the record. The heartbeat says i
 a board has its record. Built for one board, as below, HyphenOS works as before. The last 32 KB of
 the file area belong to the record, so keep no files of your own there.
 
+### The finished firmware
+
+That one firmware for all boards is `platformio.firmware.ini`. GitHub builds it, a person approves
+it, and it gets signed. A board checks the signature before it downloads the file and the checksum
+before it starts it. Once it runs on a board, files without a signature are refused over the air;
+over USB everything works as before. How it works, and how to set it up with your own keys:
+[docs/signed-firmware.md](docs/signed-firmware.md).
+
 # Getting Started (Quick Flash Guide)
 
 User Hyphen Command Center to Flash your device
@@ -207,6 +215,7 @@ flowchart TD
 | ------------------------------------- | ----------- | --------------------------------------------------------------------------- |
 | Self-Healing "Never Fail" Runtime     | In Progress | Core architecture focused on recovery and uptime in remote deployments.     |
 | Local + Cloud OTA Updates             | Stable      | OTA supported over WiFi and Cellular with authenticated update validation.  |
+| Finished, Signed Firmware             | Beta        | One file for all boards, built by GitHub, checked by the board.             |
 | Unified Sensor + Peripheral Framework | Active      | Supports SDI-12, I2C, analog, GPS, cameras, storage, and expansion modules. |
 | Hybrid Networking (WiFi + Cellular)   | Stable      | Automatic fallback, reconnection, and adaptive network recovery.            |
 | Dual-SIM / Roaming Support            | Planned     | Intended for deployments across roaming or cross-border networks.           |

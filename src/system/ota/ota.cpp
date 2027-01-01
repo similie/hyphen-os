@@ -1,9 +1,21 @@
 #include "system/ota.h"
 #include "resources/utils/ota_policy.h"
+#include "system/firmware-signature.h"
+#include "version.h"
 #include <esp_ota_ops.h>
+
+static const char *const SOFTWARE = "hyphen-os";
+
+// How long the main loop may take to let go of the connection: sending a reading and
+// waiting for its receipt takes 20 s at most, and the modem can be slow on top of it.
+static const uint32_t LINE_WAIT_MS = 60000;
+static const uint32_t SEND_WAIT_MS = 5000;
+static const uint32_t SILENT_MS = 30000;
+static const size_t MAX_MESSAGES = 8;
 
 OTAUpdate::OTAUpdate()
 {
+    messagesLock = xSemaphoreCreateMutex();
 }
 
 void OTAUpdate::setup()
@@ -96,6 +108,7 @@ void OTAUpdate::loop()
     judgeNewImage();
     saveSettings();
 
+    sendMessages();
     if (!persistenceInitialized && Hyphen.ready())
     {
         persistenceInitialized = true;
@@ -161,33 +174,138 @@ Client &OTAUpdate::getClient(uint16_t port)
     return Hyphen.hyConnect().newClient();
 }
 
+//////////////////////////////
+/// Talking to the server
+//////////////////////////////
+void OTAUpdate::say(const String &message)
+{
+    xSemaphoreTake(messagesLock, portMAX_DELAY);
+    if (messages.size() >= MAX_MESSAGES)
+    {
+        messages.erase(messages.begin());
+    }
+    messages.push_back(message);
+    xSemaphoreGive(messagesLock);
+}
+
+// Only the newest one matters.
+void OTAUpdate::sayProgress(int percent)
+{
+    static const char *const START = "{\"status\":\"progress\"";
+    xSemaphoreTake(messagesLock, portMAX_DELAY);
+    if (!messages.empty() && messages.back().startsWith(START))
+    {
+        messages.pop_back();
+    }
+    xSemaphoreGive(messagesLock);
+    say(String(START) + ", \"progress\":" + String(percent) + "}");
+}
+
+void OTAUpdate::sayFailed(int code, const char *error)
+{
+    Utils::log(UTILS_LOG_TAG, StringFormat("❌ Update failed: %s", error));
+    say("{\"status\":\"failed\",\"code\":" + String(code) + ",\"error\":\"" + error + "\"}");
+}
+
+// For the main loop only. True when nothing is left.
+bool OTAUpdate::sendMessages()
+{
+    for (;;)
+    {
+        xSemaphoreTake(messagesLock, portMAX_DELAY);
+        const bool any = !messages.empty();
+        const String message = any ? messages.front() : String();
+        xSemaphoreGive(messagesLock);
+        if (!any)
+        {
+            return true;
+        }
+        if (!Hyphen.connected())
+        {
+            return false; // they wait
+        }
+        Hyphen.publish(ackTopic, message);
+        xSemaphoreTake(messagesLock, portMAX_DELAY);
+        if (!messages.empty() && messages.front() == message)
+        {
+            messages.erase(messages.begin());
+        }
+        xSemaphoreGive(messagesLock);
+    }
+}
+
+void OTAUpdate::whileUpdating()
+{
+    if (line == Line::UPDATE)
+    {
+        return;
+    }
+    const bool sent = sendMessages();
+    if (line == Line::ASKED_FOR && (sent || !Hyphen.connected()))
+    {
+        line = Line::UPDATE;
+    }
+}
+
+bool OTAUpdate::waitFor(std::function<bool()> done, uint32_t timeoutMs)
+{
+    const uint32_t started = millis();
+    while (!done())
+    {
+        if (millis() - started >= timeoutMs)
+        {
+            return false;
+        }
+        coreDelay(10);
+    }
+    return true;
+}
+
+bool OTAUpdate::takeLine()
+{
+    line = Line::ASKED_FOR;
+    if (waitFor([this]()
+                { return line == Line::UPDATE; },
+                LINE_WAIT_MS))
+    {
+        return true;
+    }
+    line = Line::MAIN_LOOP;
+    return false;
+}
+
+//////////////////////////////
+/// The order
+//////////////////////////////
 void OTAUpdate::parseDetailsAndSendUpdate()
 {
     updateReady = false;
+    Order order;
+    const bool good = readOrder(order);
+    receivedPayload = ""; // it holds the key for the download
+    if (good)
+    {
+        download(order);
+    }
+}
 
+bool OTAUpdate::readOrder(Order &order)
+{
     // 1) Outer JSON: contains signature + payload/encrypted
     JsonDocument outerDoc;
-    DeserializationError err1 = deserializeJson(outerDoc, receivedPayload);
-    if (err1)
+    if (deserializeJson(outerDoc, receivedPayload))
     {
-        Utils::log(UTILS_LOG_TAG, "OTA outer JSON parse failed");
-        Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":500,\"error\":\"Outer JSON parse failed\"}");
-        return;
+        sayFailed(500, "Outer JSON parse failed");
+        return false;
     }
-
-    // Extract signature
-    String signature = outerDoc["signature"].as<String>();
-
-    // Extract payloadJson (either encrypted or plain)
+    const String signature = outerDoc["signature"].as<String>();
     String payloadJson = "";
     if (outerDoc["encrypted"].is<const char *>())
     {
-        String encrypted = outerDoc["encrypted"].as<String>();
-        if (!crypto.decryptPayload(encrypted, payloadJson))
+        if (!crypto.decryptPayload(outerDoc["encrypted"].as<String>(), payloadJson))
         {
-            Utils::log(UTILS_LOG_TAG, "OTA decrypt failed");
-            Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":500,\"error\":\"Decryption failed\"}");
-            return;
+            sayFailed(500, "Decryption failed");
+            return false;
         }
     }
     else if (outerDoc["payload"].is<const char *>())
@@ -196,66 +314,296 @@ void OTAUpdate::parseDetailsAndSendUpdate()
     }
     else
     {
-        Utils::log(UTILS_LOG_TAG, "OTA missing payload/encrypted");
-        Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":500,\"error\":\"Missing payload/encrypted\"}");
-        return;
+        sayFailed(500, "Missing payload/encrypted");
+        return false;
     }
 
-    // 2) Verify signature
+    // 2) Is the order from our server?
     if (!crypto.verifySignature(payloadJson, signature))
     {
-        Utils::log(UTILS_LOG_TAG, "OTA payload signature invalid");
-        Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":500,\"error\":\"Invalid signature\"}");
-        return;
+        sayFailed(500, "Invalid signature");
+        return false;
     }
-    Utils::log(UTILS_LOG_TAG, "OTA payload signature valid");
 
     // 3) Parse inner payload
     JsonDocument doc;
-    DeserializationError err2 = deserializeJson(doc, payloadJson);
-    if (err2)
+    if (deserializeJson(doc, payloadJson))
     {
-        Utils::log(UTILS_LOG_TAG, "OTA inner JSON parse failed");
-        Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":500,\"error\":\"Inner JSON parse failed\"}");
-        return;
+        sayFailed(500, "Inner JSON parse failed");
+        return false;
     }
-
-    const char *devId = doc["device"];
-    const char *buildId = doc["build"];
-    const char *host = doc["host"];
-    const char *url = doc["url"];
-    const char *token = doc["token"];
-    uint16_t port = uint16_t(doc["port"] | 80U);
-    const char *timestamp = doc["timestamp"];
-    const char *nonce = doc["nonce"];
+    order.host = doc["host"] | "";
+    order.url = doc["url"] | "";
+    order.token = doc["token"] | "";
+    order.build = doc["build"] | "";
+    order.port = uint16_t(doc["port"] | 80U);
 
     // 4) Validate fields
-    if (!host || !url)
+    if (order.host.isEmpty() || order.url.isEmpty())
     {
-        Utils::log(UTILS_LOG_TAG, "OTA missing host or URL");
-        Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":500,\"error\":\"Missing host or url\"}");
-        return;
+        sayFailed(500, "Missing host or url");
+        return false;
+    }
+    if (!isAllowedHost(order.host.c_str()))
+    {
+        sayFailed(500, "Host not allowed");
+        return false;
+    }
+    if (String(doc["device"] | "") != Hyphen.deviceID())
+    {
+        sayFailed(500, "DeviceId mismatch");
+        return false;
     }
 
-    if (!isAllowedHost(host))
+    // 5) Is it a file we take?
+    if (!checkFile(doc, order))
     {
-        Utils::log(UTILS_LOG_TAG, "OTA host not allowed");
-        Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":500,\"error\":\"Host not allowed\"}");
-        return;
+        return false;
     }
-
-    if (String(devId) != Hyphen.deviceID())
-    {
-        Utils::log(UTILS_LOG_TAG, "OTA deviceId mismatch");
-        Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":500,\"error\":\"DeviceId mismatch\"}");
-        return;
-    }
-
     // Optionally: check timestamp freshness and nonce uniqueness here
-    Utils::log(UTILS_LOG_TAG, StringFormat("OTA from %s:%u %s (build %s)\n", host, port, url, buildId));
-    receivedPayload = ""; // clear sensitive data
-    // 5) Proceed to update
-    downloadAndUpdate(host, url, token, port, buildId);
+    Utils::log(UTILS_LOG_TAG, StringFormat("OTA from %s:%u %s (build %s)%s%s\n", order.host.c_str(), order.port,
+                                           order.url.c_str(), order.build.c_str(),
+                                           order.isSigned ? " signed, version " : "",
+                                           order.isSigned ? order.file.version : ""));
+    return true;
+}
+
+// Before anything is downloaded. Whoever has our server can send an order, but can't sign
+// a firmware.
+bool OTAUpdate::checkFile(JsonDocument &doc, Order &order)
+{
+    const char *refused = nullptr;
+    const String text = doc["file"] | "";
+    if (text.isEmpty())
+    {
+        refused = hyphen::ota::refuseUnsigned(HYPHEN_SIGNED_ONLY);
+    }
+    else if (!isSignedFirmware(text, doc["fileSignature"] | ""))
+    {
+        refused = "The signature of the file is wrong";
+    }
+    else if (!hyphen::ota::readSignedFile(text.c_str(), order.file))
+    {
+        refused = "The signed text can't be read";
+    }
+    else
+    {
+        refused = hyphen::ota::refuseSigned(order.file, SOFTWARE, HYPHEN_BOARD,
+                                            hyphen::own::Settings::get().kept());
+        order.isSigned = true;
+    }
+    if (refused != nullptr)
+    {
+        sayFailed(403, refused);
+    }
+    return refused == nullptr;
+}
+
+//////////////////////////////
+/// The download
+//////////////////////////////
+void OTAUpdate::download(const Order &order)
+{
+    say("{\"status\":\"started\"}");
+    otaStartedMs = millis();
+    otaProgressMs = otaStartedMs;
+    line = Line::MAIN_LOOP;
+    otaRunning = true;
+
+    // Over WiFi the main loop goes on talking to the server. The modem has to choose.
+    const bool keepsConnection = maintainConnection();
+    if (!keepsConnection)
+    {
+        if (!takeLine())
+        {
+            sayFailed(503, "The connection is busy");
+            otaRunning = false;
+            return;
+        }
+        Hyphen.hyConnect().pause();
+    }
+
+    Client &client = getClient(order.port);
+    HttpClient http(client, order.host, order.port);
+    Serial.println("Connecting to firmware host...");
+    http.beginRequest();
+    http.get(order.url);
+    if (!order.token.isEmpty())
+    {
+        http.sendHeader("Authentication", "Bearer " + order.token);
+    }
+    http.sendHeader("Accept", "application/octet-stream");
+    http.endRequest();
+
+    int code = 500;
+    const char *error = nullptr;
+    const int status = http.responseStatusCode();
+    const long size = status == 200 ? http.contentLength() : 0;
+    if (status != 200)
+    {
+        Utils::log(UTILS_LOG_TAG, StringFormat("OTA HTTP %d", status));
+        code = 404;
+        error = "Host Not found";
+    }
+    else if (size <= 0)
+    {
+        code = 411;
+        error = "Content Length Required";
+    }
+    else if (order.isSigned && (uint32_t)size != order.file.size)
+    {
+        code = 403;
+        error = "The file has another size than the signed one";
+    }
+    else if (!Update.begin(size))
+    {
+        code = 507;
+        error = "Insufficient Storage";
+    }
+    else
+    {
+        error = receive(client, size, order);
+    }
+    http.stop();
+    if (client.connected())
+    {
+        client.stop();
+    }
+    if (error == nullptr)
+    {
+        return finish(order);
+    }
+
+    if (Update.isRunning())
+    {
+        Update.abort();
+    }
+    if (!keepsConnection)
+    {
+        Hyphen.hyConnect().resume();
+        line = Line::MAIN_LOOP;
+    }
+    sayFailed(code, error);
+    otaRunning = false;
+}
+
+// Writes the file into the free slot while it arrives. Returns what went wrong, or nullptr
+// when the new firmware is complete, is the right one and will be started next.
+const char *OTAUpdate::receive(Client &client, uint32_t size, const Order &order)
+{
+    using hyphen::ota::Download;
+    Utils::log(UTILS_LOG_TAG, StringFormat("⬇️ Starting OTA (%u bytes)\n", (unsigned)size));
+    const size_t BUFF_SIZE = 2920;
+    uint8_t buff[BUFF_SIZE];
+    uint32_t received = 0;
+    uint32_t lastProgress = 0;
+    uint32_t lastRead = millis();
+    mbedtls_sha256_context sha;
+    mbedtls_sha256_init(&sha);
+    mbedtls_sha256_starts_ret(&sha, 0);
+
+    Download next;
+    do
+    {
+        // An update that makes progress keeps the board alive. One that hangs stops
+        // here, and if even that fails the hardware watchdog resets the board.
+        Watchdog.heartbeat();
+        const bool connected = client.connected();
+        const int waiting = client.available();
+        next = hyphen::ota::nextStep(received, size, connected, waiting, millis() - lastRead, SILENT_MS);
+        if (next == Download::WAIT)
+        {
+            coreDelay(1);
+            continue;
+        }
+        if (next != Download::READ)
+        {
+            break;
+        }
+        const size_t want = std::min({(size_t)waiting, BUFF_SIZE, (size_t)(size - received)});
+        const size_t length = client.readBytes(buff, want);
+        if (length == 0)
+        {
+            coreDelay(1);
+            continue;
+        }
+        if (Update.write(buff, length) != length)
+        {
+            break; // Update knows what was wrong, see below
+        }
+        mbedtls_sha256_update_ret(&sha, buff, length);
+        received += length;
+        lastRead = millis();
+        otaProgressMs = lastRead;
+        if (received - lastProgress >= (64 * 1024))
+        {
+            lastProgress = received;
+            Utils::log(UTILS_LOG_TAG, StringFormat("… %u/%u bytes\n", (unsigned)received, (unsigned)size));
+            if (line == Line::MAIN_LOOP)
+            {
+                sayProgress((uint64_t)received * 100 / size);
+            }
+        }
+    } while (true);
+
+    uint8_t hash[32];
+    mbedtls_sha256_finish_ret(&sha, hash);
+    mbedtls_sha256_free(&sha);
+    Utils::log(UTILS_LOG_TAG, StringFormat("⬇️ OTA download over, %u/%u bytes", (unsigned)received, (unsigned)size));
+    if (next == Download::LOST)
+    {
+        return "The connection was lost during the download";
+    }
+    if (next == Download::SILENT)
+    {
+        return "No data for 30 seconds";
+    }
+    if (Update.hasError())
+    {
+        Utils::log(UTILS_LOG_TAG, Update.errorString());
+        return "Writing the file failed";
+    }
+    // Until Update.end() the chip can't start the new file.
+    if (order.isSigned && memcmp(hash, order.file.sha256, sizeof(hash)) != 0)
+    {
+        return "The file is not the signed one";
+    }
+    if (!Update.end())
+    {
+        Utils::log(UTILS_LOG_TAG, Update.errorString());
+        return "Update Failed";
+    }
+    return nullptr;
+}
+
+// The new firmware is in place.
+void OTAUpdate::finish(const Order &order)
+{
+    Utils::log(UTILS_LOG_TAG, "✅ OTA successful, rebooting...");
+    char buildBuffer[BUILD_ID_MAX_LEN] = {0};
+    strncpy(buildBuffer, order.build.isEmpty() ? "unknown" : order.build.c_str(), BUILD_ID_MAX_LEN - 1);
+    Persist.put(PERSISTENCE_KEY, buildBuffer);
+    const esp_partition_t *next = esp_ota_get_boot_partition();
+    if (next != nullptr)
+    {
+        WrittenBuild written = {};
+        memcpy(written.build, buildBuffer, BUILD_ID_MAX_LEN);
+        written.address = next->address;
+        Persist.put(PARTITION_KEY, written);
+    }
+    if (line == Line::MAIN_LOOP)
+    {
+        say("{\"status\":\"rebooting\"}");
+        waitFor([this]()
+                {
+                    xSemaphoreTake(messagesLock, portMAX_DELAY);
+                    const bool sent = messages.empty();
+                    xSemaphoreGive(messagesLock);
+                    return sent; },
+                SEND_WAIT_MS);
+    }
+    coreDelay(1000);
+    Hyphen.reset();
 }
 
 void OTAUpdate::startOtaTask()
@@ -289,7 +637,7 @@ void OTAUpdate::startOtaTask()
         return;
     }
     failedStarts = 0;
-    Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":500,\"error\":\"Not enough memory\"}");
+    sayFailed(500, "Not enough memory");
 }
 
 bool OTAUpdate::isAllowedHost(const char *host)
@@ -334,179 +682,6 @@ bool OTAUpdate::isAllowedHost(const char *host)
     // If not defined → allow all
     return true;
 #endif
-}
-
-void OTAUpdate::downloadAndUpdate(const char *host, const char *firmwareUrl, const char *token, uint16_t port, const char *buildid)
-{
-    Hyphen.publish(ackTopic, "{\"status\":\"started\"}");
-
-    otaStartedMs = millis();
-    otaProgressMs = otaStartedMs;
-    otaRunning = true;
-    bool maintainConn = maintainConnection();
-    if (!maintainConn)
-    {
-        Hyphen.hyConnect().pause();
-    }
-
-    Client &client = getClient(port);
-    HttpClient http(client, host, port);
-
-    Serial.println("Connecting to firmware host...");
-
-    http.beginRequest();
-    http.get(firmwareUrl);
-
-    if (token && strlen(token) > 0)
-    {
-        String authHeader = "Bearer ";
-        authHeader += token;
-        http.sendHeader("Authentication", authHeader);
-    }
-    http.sendHeader("Accept", "application/octet-stream");
-    http.endRequest();
-
-    int statusCode = http.responseStatusCode();
-    if (statusCode != 200)
-    {
-        Utils::log(UTILS_LOG_TAG, "OTA HTTP %d\n", statusCode);
-        http.stop();
-        Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":404,\"error\":\"Host Not found\"}");
-        otaRunning = false;
-        if (!maintainConn)
-        {
-            Hyphen.hyConnect().resume();
-        }
-        return;
-    }
-
-    int contentLength = http.contentLength();
-    if (contentLength <= 0)
-    {
-        Utils::log(UTILS_LOG_TAG, "Content length missing");
-        http.stop();
-        Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":411,\"error\":\"Content Length Required\"}");
-        otaRunning = false;
-        if (!maintainConn)
-        {
-            Hyphen.hyConnect().resume();
-        }
-        return;
-    }
-
-    if (!Update.begin(contentLength))
-    {
-        Utils::log(UTILS_LOG_TAG, "Not enough space for OTA");
-        http.stop();
-        Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":507,\"error\":\"Insufficient Storage\"}");
-        otaRunning = false;
-        if (!maintainConn)
-        {
-            Hyphen.hyConnect().resume();
-        }
-        return;
-    }
-
-    Utils::log(UTILS_LOG_TAG, StringFormat("⬇️ Starting OTA (%d bytes)\n", contentLength));
-    const size_t BUFF_SIZE = 2920;
-
-    uint8_t buff[BUFF_SIZE];
-    int written = 0;
-
-    // unsigned long lastProgress = millis();
-
-    unsigned long lastReadMillis = millis();
-    unsigned long lastProgressBytes = 0;
-    while (client.connected() && written < contentLength)
-    {
-        // This loop owns the main loop for the whole download, so refresh the
-        // watchdog liveness heartbeat per iteration: an OTA that keeps making
-        // progress stays alive, but one that truly wedges stops heartbeating and
-        // the hardware watchdog resets the board (the no-data break below also
-        // bounds a stalled-but-connected server to 30s).
-        Watchdog.heartbeat();
-        int avail = client.available();
-        if (avail > 0)
-        {
-            // int toRead = (avail > BUFF_SIZE ? BUFF_SIZE : avail);
-            // int len = client.read(buff, toRead);
-            int len = client.readBytes(buff, BUFF_SIZE);
-            if (len > 0)
-            {
-                if (Update.write(buff, len) != (size_t)len)
-                {
-                    Utils::log(UTILS_LOG_TAG, "Flash write failed, stopping");
-                    break; // Update.end() below reports the failure
-                }
-                written += len;
-                otaProgressMs = millis();
-
-                if (written - lastProgressBytes >= (64 * 1024))
-                {
-                    lastProgressBytes = written;
-                    Utils::log(UTILS_LOG_TAG, StringFormat("… %d/%d bytes\n", written, contentLength));
-                    if (maintainConn)
-                    {
-                        Hyphen.publish(ackTopic, "{\"status\":\"progress\", \"progress\":" + String(written * 100 / contentLength) + "}");
-                    }
-                }
-            }
-            lastReadMillis = millis();
-        }
-        else
-        {
-            if (millis() - lastReadMillis > 30000)
-            {
-                Utils::log(UTILS_LOG_TAG, "No data for 30 seconds, breaking");
-                break;
-            }
-            coreDelay(1);
-            // yield();
-        }
-    }
-
-    // Attempt clean shutdown of connection
-    http.stop();
-    if (client.connected())
-    {
-        client.stop();
-    }
-
-    Utils::log(UTILS_LOG_TAG, "⬇️ OTA download complete...");
-
-    if (Update.end() && Update.isFinished())
-    {
-        Utils::log(UTILS_LOG_TAG, "✅ OTA successful, rebooting...");
-        if (maintainConn)
-        {
-            Hyphen.publish(ackTopic, "{\"status\":\"rebooting\"}");
-        }
-        char buildBuffer[BUILD_ID_MAX_LEN] = {0};
-        strncpy(buildBuffer, buildid ? buildid : "unknown", BUILD_ID_MAX_LEN - 1);
-        Persist.put(PERSISTENCE_KEY, buildBuffer);
-        const esp_partition_t *next = esp_ota_get_boot_partition();
-        if (next != nullptr)
-        {
-            WrittenBuild written = {};
-            memcpy(written.build, buildBuffer, BUILD_ID_MAX_LEN);
-            written.address = next->address;
-            Persist.put(PARTITION_KEY, written);
-        }
-
-        coreDelay(1000);
-        Hyphen.reset();
-    }
-    else
-    {
-        Utils::log(UTILS_LOG_TAG, "❌ OTA failed: %d\n", Update.getError());
-        if (!maintainConn)
-        {
-            Hyphen.hyConnect().resume();
-        }
-
-        Hyphen.publish(ackTopic, "{\"status\":\"failed\",\"code\":500,\"error\":\"Update Failed\"}");
-        otaRunning = false;
-    }
 }
 
 bool OTAUpdate::maintainConnection()

@@ -298,6 +298,7 @@ void DeviceManager::loop()
             Utils::log("OTA_STALLED", "update made no progress, restarting");
             Utils::reboot();
         }
+        ota.whileUpdating();
         // if we are wifi we can maintain the connection
         if (ota.maintainConnection())
         {

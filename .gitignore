@@ -9,3 +9,4 @@ platformio.ini
 ; ...but the committed native (host) unit-test project config must be tracked:
 !tests-native/platformio.ini
 src/certs
+__pycache__

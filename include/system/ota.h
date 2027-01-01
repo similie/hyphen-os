@@ -13,6 +13,10 @@
 #include <Update.h>
 #include "Hyphen.h"
 #include "system/device-security.h"
+#include "resources/utils/signed_firmware.h"
+#include <freertos/semphr.h>
+#include <functional>
+#include <vector>
 /**
  * @brief NEEDS TESTING. This class is used to update the firmware of the device
  *
@@ -156,16 +160,6 @@ public:
     }
 };
 
-// --- In OTAUpdate class ---
-struct OTARunArgs
-{
-    char host[128];
-    char url[256];
-    char token[600]; // JWT can be long; size safely
-    uint16_t port;
-    char buildid[64];
-};
-
 class OTAUpdate
 {
 public:
@@ -182,8 +176,46 @@ public:
     // Running a new image that has not reached the server yet. Every restart now
     // returns to the previous image, so optional ones have to wait.
     bool trialRunning() const { return onTrial; }
+    // The main loop's part while an update runs, instead of loop().
+    void whileUpdating();
 
 private:
+    // What the server orders. `isSigned` is for a finished firmware: the order then says
+    // which file it is, signed with one of the keys in firmware-keys.h.
+    struct Order
+    {
+        String host;
+        String url;
+        String token;
+        String build;
+        uint16_t port = 80;
+        bool isSigned = false;
+        hyphen::ota::SignedFile file = {};
+    };
+    // The update runs in a task of its own, and two tasks must never send over the same
+    // connection: one would cut into the middle of what the other is sending. So the task
+    // hands its messages to the main loop, and takes the connection over, before it pauses
+    // it, only after the main loop has let go.
+    enum class Line
+    {
+        MAIN_LOOP,
+        ASKED_FOR,
+        UPDATE
+    };
+    volatile Line line = Line::MAIN_LOOP;
+    std::vector<String> messages;
+    SemaphoreHandle_t messagesLock;
+    void say(const String &message);
+    void sayProgress(int percent);
+    void sayFailed(int code, const char *error);
+    bool sendMessages();
+    bool waitFor(std::function<bool()> done, uint32_t timeoutMs);
+    bool takeLine();
+    bool readOrder(Order &order);
+    bool checkFile(JsonDocument &doc, Order &order);
+    void download(const Order &order);
+    const char *receive(Client &client, uint32_t size, const Order &order);
+    void finish(const Order &order);
     volatile bool otaRunning = false;
     volatile uint32_t otaStartedMs = 0;
     volatile uint32_t otaProgressMs = 0;
@@ -218,7 +250,6 @@ private:
     const String mqttTopic = String(hyphen::own::text("topics")) + "Config/OTA/" + Hyphen.deviceID();
     const String ackTopic = String(hyphen::own::text("topics")) + "Config/OTA/ack/" + Hyphen.deviceID();
     int onUpdateMessage(String);
-    void downloadAndUpdate(const char *, const char *, const char *, uint16_t, const char *buildid);
     Client &getClient(uint16_t);
     unsigned long lastAttempt = 0;
     const unsigned long retryInterval = 30000; // 30s safety delay

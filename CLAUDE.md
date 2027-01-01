@@ -39,7 +39,7 @@ cd tests-native && pio test -e native      # run all host unit tests
 
 - **Why `tests-native/`:** the firmware `platformio.ini` is gitignored/generated, and `pio test -c <file>` doesn't propagate a custom config across multiple suites. So the native env lives in its own committed project, `tests-native/platformio.ini` (force-un-ignored in `.gitignore`), with `test_dir` pointing back at the shared `test/native/` tree.
 - **Layout:** suites in `test/native/test_*/test_main.cpp`; shims in `test/native/shims/` (Arduino `String`, `millis()` via `test_clock.h`, no-op Log/Ticker/FreeRTOS). CI runs them via `.github/workflows/native-tests.yml`.
-- **What's testable on host:** dependency-free pure logic only. Add such logic as small headers under `src/resources/utils/` and call them from production code. Current units: `timing.h` (rollover-safe `timedOut`/`elapsed`, used by `waitForTrue` et al.), `aggregation.h` (`median`/`maximum`), `watchdog_policy.h`, `battery_policy.h` (cell count, percent), `offline_store.h` (what a read from the stored-readings file means), `packing.h` (JSON as MessagePack), `ota_policy.h` (stalled update, new image on trial), `pin_policy.h` (which GPIOs a device may use), `sensor_math.h`, `ble_protocol.h` and `ble_commands.h`. Hardware/network paths (SDI-12, MQTT, modem, persistence) stay on-device.
+- **What's testable on host:** dependency-free pure logic only. Add such logic as small headers under `src/resources/utils/` and call them from production code. Current units: `timing.h` (rollover-safe `timedOut`/`elapsed`, used by `waitForTrue` et al.), `aggregation.h` (`median`/`maximum`), `watchdog_policy.h`, `battery_policy.h` (cell count, percent), `offline_store.h` (what a read from the stored-readings file means), `packing.h` (JSON as MessagePack), `ota_policy.h` (stalled update, new image on trial), `signed_firmware.h` (what a signed file says, when a download is over), `pin_policy.h` (which GPIOs a device may use), `sensor_math.h`, `ble_protocol.h` and `ble_commands.h`. Hardware/network paths (SDI-12, MQTT, modem, persistence) stay on-device.
 - **On-device / integration** verification (boot with no network, stuck-sensor timeouts, reconnect behavior) is done by flashing a board and watching serial — see `/run` and `/verify`.
 
 ## Configuration is gitignored — start from the example
@@ -63,6 +63,10 @@ TLS certs must be named **exactly** `src/certs/root-ca.pem`, `device-cert.pem`, 
 The custom 16MB partition table is `part_16mb_app.csv` (dual OTA app slots + SPIFFS).
 
 **Never use those macros or the embedded certificates directly in code.** Ask `hyphen::own::text("id")` and the like (HyphenConnect's `OwnSettings.h`): in a firmware for all boards the macros are empty and the values come from the record at the end of the file area. HyphenOS adds its own names in `ownSettingsToo()` (`Hyphen.cpp`). `OTAUpdate::saveSettings()` writes the record, and only when no new image is on trial. Nothing may mount or format SPIFFS.
+
+**The finished firmware** (`platformio.firmware.ini`, `HYPHEN_FINISHED_FIRMWARE`) is the same file for every board, signed, and takes only signed files over the air: `docs/signed-firmware.md`. Nothing that belongs to one board or owner may go into it. All library versions are fixed there, so raise them on purpose, together with those in `platformio.example.ini`. The signed line is written by `tools/firmware/firmware.py` and read by `src/resources/utils/signed_firmware.h`; change both together.
+
+**During an update only the main loop talks to the server.** The update task hands its messages over with `OTAUpdate::say()`, and takes the connection with `takeLine()` before it pauses it. Calling `Hyphen.publish()` from a task of your own breaks the TLS connection.
 
 ## Architecture
 

@@ -1,0 +1,103 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  The key that signs the finished Hyphen firmware. Its private part never leaves AWS. Only the
+  workflow "firmware" of one GitHub repository can have something signed, and only in the
+  environment "firmware", where a person has to approve it. See docs/signed-firmware.md.
+
+Parameters:
+  Repository:
+    Type: String
+    Default: similie/hyphen-os
+    AllowedPattern: "[A-Za-z0-9_.@-]+/[A-Za-z0-9_.@-]+"
+    Description: >-
+      The GitHub repository, owner/name. For one that was made or renamed after 15 July 2026, write
+      the ids too, owner@id/name@id.
+  GitHubIsKnown:
+    Type: String
+    Default: "no"
+    AllowedValues: ["no", "yes"]
+    Description: >-
+      "yes" when this account has the identity provider token.actions.githubusercontent.com already
+      (IAM, Identity providers). There can only be one.
+
+Conditions:
+  AddGitHub: !Equals [!Ref GitHubIsKnown, "no"]
+
+Resources:
+  GitHub:
+    Type: AWS::IAM::OIDCProvider
+    Condition: AddGitHub
+    DeletionPolicy: Retain
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: GitHub may sign a finished Hyphen firmware, and nothing else
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRoleWithWebIdentity
+            Principal:
+              Federated: !If
+                - AddGitHub
+                - !Ref GitHub
+                - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub "repo:${Repository}:environment:firmware"
+
+  Key:
+    Type: AWS::KMS::Key
+    # Boards in the field trust this key for years. Deleting the stack must not delete it.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Signs the finished Hyphen firmware
+      KeySpec: ECC_NIST_P256
+      KeyUsage: SIGN_VERIFY
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TheAccountManagesIt
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action: kms:*
+            Resource: "*"
+          - Sid: TheRoleSigns
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt Role.Arn
+            Action: kms:Sign
+            Resource: "*"
+          # Whatever other rights somebody has in this account
+          - Sid: NobodyElseSigns
+            Effect: Deny
+            Principal:
+              AWS: "*"
+            Action: kms:Sign
+            Resource: "*"
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn: !GetAtt Role.Arn
+
+  Alias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/hyphen-firmware
+      TargetKeyId: !Ref Key
+
+Outputs:
+  RoleForGitHub:
+    Description: The secret FIRMWARE_ROLE of the environment "firmware" on GitHub
+    Value: !GetAtt Role.Arn
+  Region:
+    Description: The variable FIRMWARE_REGION of the repository on GitHub
+    Value: !Ref AWS::Region

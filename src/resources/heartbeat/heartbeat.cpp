@@ -38,6 +38,8 @@ void HeartBeat::setSystemDeets(JsonObject &writer)
     // The board has its id, certificates and WiFi outside the firmware, so it can take
     // one that was built for all boards.
     writer["own"] = hyphen::own::Settings::get().kept();
+    // Over the air it only takes signed files.
+    writer["signed"] = HYPHEN_SIGNED_ONLY;
 }
 void HeartBeat::setPowerDeets(JsonObject &writer)
 {

@@ -9,6 +9,7 @@ on:
   push:
     branches: [main, cleanup]
   pull_request:
+  workflow_call: # the workflow "firmware" runs them first
 
 jobs:
   test:
@@ -30,3 +31,5 @@ jobs:
       - name: Run native unit tests
         working-directory: tests-native
         run: pio test -e native
+      - name: Test the tool that signs and checks the finished firmware
+        run: python3 tools/firmware/test_firmware.py
