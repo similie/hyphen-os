@@ -46,6 +46,9 @@ void HeartBeat::setSystemDeets(JsonObject &writer)
     {
         writer["set"] = change.c_str();
     }
+    // The APN that the modem gets, also while the board is on WiFi. So people see that a
+    // new one has arrived.
+    writer["apn"] = hyphen::own::text("apn");
 }
 void HeartBeat::setPowerDeets(JsonObject &writer)
 {

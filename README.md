@@ -136,6 +136,8 @@ wrong APN is offline, so somebody has to stand next to it, over Bluetooth. It is
 way, has the same answers, and appears in `sys.set` as `apn-<number>`. Leave the board switched on
 until it is online, because a restart brings the old APN back.
 
+The heartbeat says in `sys.apn` which APN the modem gets, also while the board is on WiFi.
+
 What counts is what was changed last. An APN that was set on the board stays through updates, until
 the board is flashed with another one than the time before.
 
