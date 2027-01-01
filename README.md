@@ -131,7 +131,13 @@ How it went is in `sys.set` of every heartbeat afterwards, and the first one com
 `<order> kept unused` means that the board is online in another way, over the modem for example, so
 nobody knows yet whether the new value works.
 
-`changeSettings` takes the place of `setApn`, which never worked.
+`setApn` changes the APN alone and takes it as plain text. It is meant for the app: a board with a
+wrong APN is offline, so somebody has to stand next to it, over Bluetooth. It is tried in the same
+way, has the same answers, and appears in `sys.set` as `apn-<number>`. Leave the board switched on
+until it is online, because a restart brings the old APN back.
+
+What counts is what was changed last. An APN that was set on the board stays through updates, until
+the board is flashed with another one than the time before.
 
 ### The finished firmware
 

@@ -1038,6 +1038,7 @@ void DeviceManager::setCloudFunctions()
     Hyphen.function("removeDevice", &DeviceManager::removeDevice, this);
     Hyphen.function("showDevices", &DeviceManager::showDevices, this);
     Hyphen.function("clearAllDevices", &DeviceManager::clearAllDevices, this);
+    Hyphen.function("setApn", &DeviceManager::setApn, this);
     Hyphen.function("setSimPin", &DeviceManager::setSimPin, this);
     Hyphen.function("setWifi", &DeviceManager::setWifi, this);
     messagePack = Hyphen.packs();
@@ -1086,6 +1087,12 @@ int DeviceManager::setWifi(String value)
 int DeviceManager::changeSettings(String value)
 {
     return settingsChange.onOrder(value, ota.updating() || ota.trialRunning());
+}
+// The APN alone, for the app: a board with a wrong one is offline, so nobody can reach it
+// any other way. The answers are those of changeSettings.
+int DeviceManager::setApn(String value)
+{
+    return settingsChange.onValue("apn", value, ota.updating() || ota.trialRunning());
 }
 int DeviceManager::setSimPin(String value)
 {

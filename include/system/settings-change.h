@@ -36,6 +36,9 @@ public:
         NOT_SAVED = -5,
     };
     int onOrder(const String &message, bool busy);
+    // One setting from somebody who stands next to the board, with the app over Bluetooth.
+    // Tried in the same way, so a wrong one doesn't cut the board off.
+    int onValue(const char *name, String value, bool busy);
     void loop();
     // From the order until it is known whether they work. Every restart ends it.
     bool running() const { return hyphen::own::Settings::get().onTrial(); }
@@ -47,6 +50,7 @@ private:
     bool restarting = false;
     uint32_t restartAt = 0;
     void restart();
+    int take(const hyphen::own::Changes &changes, const String &order, bool busy);
 };
 
 #endif

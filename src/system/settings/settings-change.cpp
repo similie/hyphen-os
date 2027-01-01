@@ -28,6 +28,28 @@ int SettingsChange::onOrder(const String &message, bool busy)
     {
         return ACCEPTED; // the same message twice
     }
+    hyphen::own::Changes changes;
+    for (JsonPair one : order["values"].as<JsonObject>())
+    {
+        const String value = one.value().as<String>();
+        changes.push_back({one.key().c_str(), std::string(value.c_str(), value.length())});
+    }
+    return take(changes, id, busy);
+}
+
+int SettingsChange::onValue(const char *name, String value, bool busy)
+{
+    value.trim(); // a phone likes to add a space
+    if (!busy && !restarting && value.length() > 0 && value == hyphen::own::text(name))
+    {
+        return ACCEPTED; // it is like that already
+    }
+    return take({{name, std::string(value.c_str(), value.length())}}, String(name) + "-" + String(esp_random(), HEX), busy);
+}
+
+int SettingsChange::take(const hyphen::own::Changes &changes, const String &order, bool busy)
+{
+    hyphen::own::Settings &own = hyphen::own::Settings::get();
     if (busy || own.onTrial())
     {
         return BUSY;
@@ -36,23 +58,20 @@ int SettingsChange::onOrder(const String &message, bool busy)
     {
         return NO_RECORD;
     }
-    hyphen::own::Changes changes;
-    for (JsonPair one : order["values"].as<JsonObject>())
-    {
-        const String value = one.value().as<String>();
-        if (const char *why = hyphen::settings::refusal(one.key().c_str(), value.c_str(), value.length()))
-        {
-            Utils::log(TAG, String(one.key().c_str()) + ": " + why);
-            return NOT_POSSIBLE;
-        }
-        changes.push_back({one.key().c_str(), std::string(value.c_str(), value.length())});
-    }
     if (changes.empty())
     {
         return NOT_POSSIBLE;
     }
+    for (const auto &change : changes)
+    {
+        if (const char *why = hyphen::settings::refusal(change.first.c_str(), change.second.data(), change.second.size()))
+        {
+            Utils::log(TAG, String(change.first.c_str()) + ": " + why);
+            return NOT_POSSIBLE;
+        }
+    }
     WatchdogClass::Busy writing(Watchdog);
-    if (!own.tryOut(changes, id.c_str()))
+    if (!own.tryOut(changes, order.c_str()))
     {
         return NOT_SAVED;
     }

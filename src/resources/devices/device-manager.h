@@ -150,6 +150,7 @@ private:
     int setMessagePack(String value);
     bool messagePack = false;
     int changeSettings(String value);
+    int setApn(String value);
     int setSimPin(String value);
     bool recommendReboot(unsigned int);
     bool recommendRadioSilence(unsigned int);
