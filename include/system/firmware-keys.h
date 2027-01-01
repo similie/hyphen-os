@@ -13,6 +13,11 @@
 //   ...
 //   -----END PUBLIC KEY-----)",
 constexpr const char *FIRMWARE_KEYS[] = {
+    // the daily one, at AWS KMS
+    R"(-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEy7LYyA1MEh7X1FOZCndr9JRtcMl0
+9OrPg4mYTDzeUfYnE6ZSwizCzaJsGRCtwxKL9QaPw2ZHIKUqjv93Rh2NRg==
+-----END PUBLIC KEY-----)",
     nullptr, // stays last
 };
 
