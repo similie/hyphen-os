@@ -40,6 +40,12 @@ void HeartBeat::setSystemDeets(JsonObject &writer)
     writer["own"] = hyphen::own::Settings::get().kept();
     // Over the air it only takes signed files.
     writer["signed"] = HYPHEN_SIGNED_ONLY;
+    // How the last change of settings over the air went, see settings-change.h.
+    const std::string &change = hyphen::own::Settings::get().lastChange();
+    if (!change.empty())
+    {
+        writer["set"] = change.c_str();
+    }
 }
 void HeartBeat::setPowerDeets(JsonObject &writer)
 {

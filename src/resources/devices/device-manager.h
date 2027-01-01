@@ -9,6 +9,7 @@
 #include "resources/heartbeat/heartbeat.h"
 #include "device.h"
 #include "system/ota.h"
+#include "system/settings-change.h"
 #include "system/device-security.h"
 
 #define ONE 1
@@ -50,6 +51,9 @@ class DeviceManager
 private:
     // PayloadStore storage;
     OTAUpdate ota;
+    SettingsChange settingsChange;
+    // New firmware or new settings have to reach the server first. A restart would undo them.
+    bool onTrial() const { return ota.trialRunning() || settingsChange.running(); }
     bool publishBusy = false;
     bool readBusy = false;
     bool rebootEvent = false;
@@ -145,7 +149,7 @@ private:
     int setWifi(String value);
     int setMessagePack(String value);
     bool messagePack = false;
-    int setApn(String value);
+    int changeSettings(String value);
     int setSimPin(String value);
     bool recommendReboot(unsigned int);
     bool recommendRadioSilence(unsigned int);

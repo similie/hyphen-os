@@ -78,9 +78,9 @@ bool DeviceManager::recommendRadioSilence(unsigned int attempts)
 }
 void DeviceManager::recommendMaintenance()
 {
-    if (ota.trialRunning())
+    if (onTrial())
     {
-        // A new image has one hour to get online. Switching the radio off, or
+        // A new image has one hour to get online, new settings half of it. Switching the radio off, or
         // restarting, would send a good one back just because coverage is poor.
         return;
     }
@@ -145,6 +145,7 @@ void DeviceManager::init()
     // First: HyphenConnect only takes so many functions, and without this one a
     // device could never be updated again.
     ota.setup();
+    Hyphen.function("changeSettings", &DeviceManager::changeSettings, this);
     Blue.init(&Hyphen);
     Blue.provideDevices([this]()
                         {
@@ -308,6 +309,11 @@ void DeviceManager::loop()
     }
 
     ota.loop();
+    settingsChange.loop();
+    if (settingsChange.hasNews())
+    {
+        boots.setHeartbeatTimer(true); // it says how the change went
+    }
     process();
     boots.timers();
     processor->loop();
@@ -347,7 +353,7 @@ void DeviceManager::setParamsCount()
  */
 void DeviceManager::process()
 {
-    if (cleanupPending && !ota.trialRunning() && hyphen::timing::timedOut(cleanupRequestedMs, millis(), CLEANUP_DELAY_MS))
+    if (cleanupPending && !onTrial() && hyphen::timing::timedOut(cleanupRequestedMs, millis(), CLEANUP_DELAY_MS))
     {
         rebootEvent = true;
     }
@@ -1032,7 +1038,6 @@ void DeviceManager::setCloudFunctions()
     Hyphen.function("removeDevice", &DeviceManager::removeDevice, this);
     Hyphen.function("showDevices", &DeviceManager::showDevices, this);
     Hyphen.function("clearAllDevices", &DeviceManager::clearAllDevices, this);
-    Hyphen.function("setApn", &DeviceManager::setApn, this);
     Hyphen.function("setSimPin", &DeviceManager::setSimPin, this);
     Hyphen.function("setWifi", &DeviceManager::setWifi, this);
     messagePack = Hyphen.packs();
@@ -1076,12 +1081,11 @@ int DeviceManager::setWifi(String value)
     }
     return connections.addWifiNetwork(ssid.c_str(), password.c_str());
 }
-int DeviceManager::setApn(String value)
+// WiFi, APN and so on. The board tries them and goes back by itself when they don't work,
+// see system/settings-change.h.
+int DeviceManager::changeSettings(String value)
 {
-    // Not possible yet: HyphenConnect can only change the APN by restarting the
-    // modem and forgets it at the next boot. This used to answer 0 without saying so.
-    Utils::log("SET_APN", "not supported, the APN is fixed at build time");
-    return -1;
+    return settingsChange.onOrder(value, ota.updating() || ota.trialRunning());
 }
 int DeviceManager::setSimPin(String value)
 {

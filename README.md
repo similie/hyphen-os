@@ -97,6 +97,42 @@ device's certificates, it takes everything from the record. The heartbeat says i
 a board has its record. Built for one board, as below, HyphenOS works as before. The last 32 KB of
 the file area belong to the record, so keep no files of your own there.
 
+### Other settings over the air
+
+The WiFi, the APN and a few more settings can change over the air without new firmware, with the
+function `changeSettings`. The board restarts and tries them. When it reaches the server, they
+stay. When it doesn't within 30 minutes, when it only gets online through another WiFi, or when it
+restarts before that is known, it goes back to the ones it had. So a typing mistake can't cut a
+board off.
+
+The order has to be signed like the one for an update, and looks like this inside:
+
+```json
+{"order": "<an id without spaces>", "device": "<id of the board>", "values": {"wifi_ssid": "...", "wifi_pass": "..."}}
+```
+
+The values that can change are `wifi_ssid`, `wifi_pass`, `apn`, `connection`, `ap`, `ap_pass`,
+`cam_host`, `cam_port`, `wss_host`, `wss_port`, `wss_path` and `wss_insecure`. The id, the
+certificates, the key and the server can't: nobody could tell the board to come back. Nor can the
+PIN of the SIM card, because three wrong tries lock the card until
+somebody enters its PUK.
+
+| Answer | Meaning |
+| --- | --- |
+| `1` | taken, the board restarts |
+| `-1` | not readable, or not signed by your server |
+| `-2` | one of the values can't be set, so none is changed |
+| `-3` | other settings or a new firmware are on trial |
+| `-4` | the board doesn't have its record yet |
+| `-5` | it couldn't be saved |
+
+How it went is in `sys.set` of every heartbeat afterwards, and the first one comes at once:
+`<order> trial`, `<order> kept`, or `<order> back` with the reason (`wifi`, `offline` or `restart`).
+`<order> kept unused` means that the board is online in another way, over the modem for example, so
+nobody knows yet whether the new value works.
+
+`changeSettings` takes the place of `setApn`, which never worked.
+
 ### The finished firmware
 
 That one firmware for all boards is `platformio.firmware.ini`. GitHub builds it, a person approves

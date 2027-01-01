@@ -42,6 +42,33 @@
 class OTACrypto
 {
 public:
+    // What is inside {"payload" or "encrypted": "...", "signature": "..."} when it comes from
+    // our server. The answer is what is wrong with it, or nullptr.
+    const char *open(const String &message, String &payload)
+    {
+        JsonDocument outer;
+        if (deserializeJson(outer, message))
+        {
+            return "Outer JSON parse failed";
+        }
+        if (outer["encrypted"].is<const char *>())
+        {
+            if (!decryptPayload(outer["encrypted"].as<String>(), payload))
+            {
+                return "Decryption failed";
+            }
+        }
+        else if (outer["payload"].is<const char *>())
+        {
+            payload = outer["payload"].as<String>();
+        }
+        else
+        {
+            return "Missing payload/encrypted";
+        }
+        return verifySignature(payload, outer["signature"].as<String>()) ? nullptr : "Invalid signature";
+    }
+
     // Verify signature: payloadJson is the JSON string you received, signatureBase64 is the base64 signature
     bool verifySignature(const String &payloadJson, const String &signatureBase64)
     {

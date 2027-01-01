@@ -291,41 +291,22 @@ void OTAUpdate::parseDetailsAndSendUpdate()
 
 bool OTAUpdate::readOrder(Order &order)
 {
-    // 1) Outer JSON: contains signature + payload/encrypted
-    JsonDocument outerDoc;
-    if (deserializeJson(outerDoc, receivedPayload))
+    if (hyphen::own::Settings::get().onTrial())
     {
-        sayFailed(500, "Outer JSON parse failed");
-        return false;
-    }
-    const String signature = outerDoc["signature"].as<String>();
-    String payloadJson = "";
-    if (outerDoc["encrypted"].is<const char *>())
-    {
-        if (!crypto.decryptPayload(outerDoc["encrypted"].as<String>(), payloadJson))
-        {
-            sayFailed(500, "Decryption failed");
-            return false;
-        }
-    }
-    else if (outerDoc["payload"].is<const char *>())
-    {
-        payloadJson = outerDoc["payload"].as<String>();
-    }
-    else
-    {
-        sayFailed(500, "Missing payload/encrypted");
+        // Two things on trial at once: nobody could tell which one is at fault.
+        sayFailed(503, "New settings are being tried");
         return false;
     }
 
-    // 2) Is the order from our server?
-    if (!crypto.verifySignature(payloadJson, signature))
+    // 1) Is the order from our server?
+    String payloadJson;
+    if (const char *problem = crypto.open(receivedPayload, payloadJson))
     {
-        sayFailed(500, "Invalid signature");
+        sayFailed(500, problem);
         return false;
     }
 
-    // 3) Parse inner payload
+    // 2) Parse inner payload
     JsonDocument doc;
     if (deserializeJson(doc, payloadJson))
     {
