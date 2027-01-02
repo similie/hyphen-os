@@ -78,10 +78,10 @@ bool DeviceManager::recommendRadioSilence(unsigned int attempts)
 }
 void DeviceManager::recommendMaintenance()
 {
-    if (onTrial())
+    if (onTrial() || ota.updating())
     {
         // A new image has one hour to get online, new settings half of it. Switching the radio off, or
-        // restarting, would send a good one back just because coverage is poor.
+        // restarting, would send a good one back just because coverage is poor. And it would end a download.
         return;
     }
     unsigned int attempts = Hyphen.connectionAttempts();
@@ -290,22 +290,24 @@ void DeviceManager::clearArray()
  */
 void DeviceManager::loop()
 {
+    if (ota.stalled()) // asked before the turn, because it may hang in the middle of its own
+    {
+        // The new image is not active yet, so this returns to the old one.
+        Utils::log("OTA_STALLED", "update made no progress, restarting");
+        Utils::reboot();
+    }
+    OTAUpdate::Turn turn(1000);
+    if (!turn)
+    {
+        return; // the update is connecting, which can take a minute
+    }
     if (ota.updating())
     {
         Blue.close(); // the update needs the memory
-        if (ota.stalled())
-        {
-            // The new image is not active yet, so this returns to the old one.
-            Utils::log("OTA_STALLED", "update made no progress, restarting");
-            Utils::reboot();
-        }
         ota.whileUpdating();
-        // if we are wifi we can maintain the connection
-        if (ota.maintainConnection())
-        {
-            processor->loop();
-        }
-        return coreDelay(10);
+        processor->loop();
+        measure(); // all the rest waits: it restarts the board, or needs the modem or the memory
+        return;
     }
 
     ota.loop();
@@ -320,10 +322,9 @@ void DeviceManager::loop()
         boots.setHeartbeatTimer(true); // it says where the board is
     }
     process();
-    boots.timers();
     processor->loop();
+    measure();
     processTimers();
-    iterateDevices(&DeviceManager::loopCallback, this);
     Blue.setRecords(storedRecords, lowPowerModeSet);
     Blue.loop();
 }
@@ -373,14 +374,15 @@ void DeviceManager::process()
 /**
  * @private
  *
- * processTimers
+ * measure
  *
- * Checks the timers to see if they are ready for the various events
+ * Reads the devices and sends what they say when it is time. Goes on during an update.
  *
  * @return void
  */
-void DeviceManager::processTimers()
+void DeviceManager::measure()
 {
+    boots.timers();
     if (boots.readTimerFun())
     {
         boots.setReadTimer(false);
@@ -392,7 +394,20 @@ void DeviceManager::processTimers()
         boots.setPublishTimer(false);
         publish();
     }
+    iterateDevices(&DeviceManager::loopCallback, this);
+}
 
+/**
+ * @private
+ *
+ * processTimers
+ *
+ * Checks the timers to see if they are ready for the various events
+ *
+ * @return void
+ */
+void DeviceManager::processTimers()
+{
     // One that comes due without a connection waits for it, instead of being skipped.
     if (processor->hasHeartbeat() && boots.heartbeatTimerFunc() && processor->isConnected())
     {
@@ -774,6 +789,10 @@ void DeviceManager::autoLowPowerMode()
 
 void DeviceManager::offlineModeCheck()
 {
+    if (ota.updating())
+    {
+        return; // the radio has to stay on
+    }
     int lowPowerMode = boots.getLowPowerModeTime();
     Utils::log("LOW_POWER_MODE", "TIME=" + String(lowPowerMode) + ", records=" + String(storedRecords) + ", powerSave=" + String(powerSaveMode) + ", offlineCheck=" + String(boots.lowPowerCheck()));
     // if we are in power save mode generally due to connectivity issues, check to see if we can exit

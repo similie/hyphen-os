@@ -159,6 +159,19 @@ at one place gave 143 to 162 metres. Where that matters, measure the elevation a
 Mind which side is up: the ceramic one, often white with a small bump in the middle. The metal side shields it. In the
 same closed enclosure one board heard 13 and 14 satellites with the metal side up, and 17 later with the ceramic side up.
 
+### While it updates
+
+A download takes about 7 minutes over the modem. The board goes on measuring and sending its
+readings meanwhile, and says how far it is on `Hy/Config/OTA/ack/<id>`. The download has a
+connection of its own next to the one to the server, and takes turns with the main loop: a sensor
+that answers with timed pulses, such as one on SDI-12, can't be heard while the chip writes to its
+flash. What would get in the way of the download waits until it is over: restarts, switching the
+radio off to save power, the heartbeat, GPS, Bluetooth and pictures of an IP camera. This needs
+HyphenConnect 1.5.0 or later.
+
+When the download breaks off, the board says why and goes on with the firmware it has. The next
+update starts from the beginning.
+
 ### The finished firmware
 
 That one firmware for all boards is `platformio.firmware.ini`. GitHub builds it, a person approves

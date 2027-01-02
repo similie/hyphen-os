@@ -117,6 +117,7 @@ private:
     void manageManualModel();
     void heartbeat();
     void processTimers();
+    void measure();
     void packagePayload(JsonDocument &writer);
     String devicesString[MAX_DEVICES];
     Device *devices[DEVICE_COUNT][DEVICE_AGGR_COUNT];

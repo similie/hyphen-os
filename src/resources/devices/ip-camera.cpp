@@ -1,6 +1,7 @@
 #include "ip-camera.h"
 #include "Hyphen.h"
 #include "resources/utils/timing.h"
+#include "system/ota.h"
 
 // ---------- ctor/dtor ----------
 IPCamera::IPCamera()
@@ -144,6 +145,10 @@ void IPCamera::enqueueSnap(uint32_t timeoutMs, bool forced, const String &payloa
     {
         Utils::log("IPCAM_SKIPPED", "snapshots need WiFi");
         return;
+    }
+    if (OTAUpdate::updating())
+    {
+        return; // the update downloads over the same connection
     }
 
     if (_backingOff && !hyphen::timing::timedOut(_failedAt, millis(), _waitMs))

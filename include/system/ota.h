@@ -190,13 +190,39 @@ public:
 class OTAUpdate
 {
 public:
+    // The main loop and the update's task take turns. Some sensors answer with timed pulses,
+    // and the chip misses some of them while it writes to its flash or is busy decrypting.
+    // Whoever has the turn has the modem as well, so neither waits long for the other.
+    class Turn
+    {
+    public:
+        explicit Turn(uint32_t waitMs = portMAX_DELAY)
+            : got(xSemaphoreTake(mutex(), waitMs == portMAX_DELAY ? portMAX_DELAY : pdMS_TO_TICKS(waitMs)) == pdTRUE) {}
+        ~Turn()
+        {
+            if (got)
+                xSemaphoreGive(mutex());
+        }
+        Turn(const Turn &) = delete;
+        Turn &operator=(const Turn &) = delete;
+        explicit operator bool() const { return got; }
+
+    private:
+        const bool got;
+        static SemaphoreHandle_t mutex()
+        {
+            static SemaphoreHandle_t m = xSemaphoreCreateMutex();
+            return m;
+        }
+    };
+
     OTAUpdate();
     void setup();
     void loop();
     Ticker tick;
-    bool updating();
+    // Also for devices that would use the same connection as the download.
+    static bool updating() { return otaRunning; }
     bool isAllowedHost(const char *host);
-    bool maintainConnection();
     // True when a running update hangs. The main loop then restarts the device;
     // the old image is still the active one.
     bool stalled();
@@ -204,7 +230,7 @@ public:
     // returns to the previous image, so optional ones have to wait.
     bool trialRunning() const { return onTrial; }
     // The main loop's part while an update runs, instead of loop().
-    void whileUpdating();
+    void whileUpdating() { sendMessages(); }
 
 private:
     // What the server orders. `isSigned` is for a finished firmware: the order then says
@@ -219,17 +245,8 @@ private:
         bool isSigned = false;
         hyphen::ota::SignedFile file = {};
     };
-    // The update runs in a task of its own, and two tasks must never send over the same
-    // connection: one would cut into the middle of what the other is sending. So the task
-    // hands its messages to the main loop, and takes the connection over, before it pauses
-    // it, only after the main loop has let go.
-    enum class Line
-    {
-        MAIN_LOOP,
-        ASKED_FOR,
-        UPDATE
-    };
-    volatile Line line = Line::MAIN_LOOP;
+    // The update runs in a task of its own, with a connection of its own. The one to the
+    // server belongs to the main loop, so the task hands its messages to it.
     std::vector<String> messages;
     SemaphoreHandle_t messagesLock;
     void say(const String &message);
@@ -237,13 +254,12 @@ private:
     void sayFailed(int code, const char *error);
     bool sendMessages();
     bool waitFor(std::function<bool()> done, uint32_t timeoutMs);
-    bool takeLine();
     bool readOrder(Order &order);
     bool checkFile(JsonDocument &doc, Order &order);
     void download(const Order &order);
     const char *receive(Client &client, uint32_t size, const Order &order);
     void finish(const Order &order);
-    volatile bool otaRunning = false;
+    static volatile bool otaRunning;
     volatile uint32_t otaStartedMs = 0;
     volatile uint32_t otaProgressMs = 0;
     bool trialChecked = false; // image state read since boot

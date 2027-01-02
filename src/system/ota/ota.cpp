@@ -6,12 +6,16 @@
 
 static const char *const SOFTWARE = "hyphen-os";
 
-// How long the main loop may take to let go of the connection: sending a reading and
-// waiting for its receipt takes 20 s at most, and the modem can be slow on top of it.
-static const uint32_t LINE_WAIT_MS = 60000;
 static const uint32_t SEND_WAIT_MS = 5000;
 static const uint32_t SILENT_MS = 30000;
+// The update's task comes before the main loop, and would take the next turn as well if it
+// didn't wait for a moment.
+static const uint32_t BETWEEN_TURNS_MS = 2;
+// Longest time for a reading that is on its way when the board is about to restart
+static const uint32_t LAST_TURN_MS = 30000;
 static const size_t MAX_MESSAGES = 8;
+
+volatile bool OTAUpdate::otaRunning = false;
 
 OTAUpdate::OTAUpdate()
 {
@@ -234,19 +238,6 @@ bool OTAUpdate::sendMessages()
     }
 }
 
-void OTAUpdate::whileUpdating()
-{
-    if (line == Line::UPDATE)
-    {
-        return;
-    }
-    const bool sent = sendMessages();
-    if (line == Line::ASKED_FOR && (sent || !Hyphen.connected()))
-    {
-        line = Line::UPDATE;
-    }
-}
-
 bool OTAUpdate::waitFor(std::function<bool()> done, uint32_t timeoutMs)
 {
     const uint32_t started = millis();
@@ -261,19 +252,6 @@ bool OTAUpdate::waitFor(std::function<bool()> done, uint32_t timeoutMs)
     return true;
 }
 
-bool OTAUpdate::takeLine()
-{
-    line = Line::ASKED_FOR;
-    if (waitFor([this]()
-                { return line == Line::UPDATE; },
-                LINE_WAIT_MS))
-    {
-        return true;
-    }
-    line = Line::MAIN_LOOP;
-    return false;
-}
-
 //////////////////////////////
 /// The order
 //////////////////////////////
@@ -281,8 +259,12 @@ void OTAUpdate::parseDetailsAndSendUpdate()
 {
     updateReady = false;
     Order order;
-    const bool good = readOrder(order);
-    receivedPayload = ""; // it holds the key for the download
+    bool good;
+    {
+        Turn turn;
+        good = readOrder(order);
+        receivedPayload = ""; // it holds the key for the download
+    }
     if (good)
     {
         download(order);
@@ -388,38 +370,29 @@ void OTAUpdate::download(const Order &order)
     say("{\"status\":\"started\"}");
     otaStartedMs = millis();
     otaProgressMs = otaStartedMs;
-    line = Line::MAIN_LOOP;
     otaRunning = true;
-
-    // Over WiFi the main loop goes on talking to the server. The modem has to choose.
-    const bool keepsConnection = maintainConnection();
-    if (!keepsConnection)
-    {
-        if (!takeLine())
-        {
-            sayFailed(503, "The connection is busy");
-            otaRunning = false;
-            return;
-        }
-        Hyphen.hyConnect().pause();
-    }
 
     Client &client = getClient(order.port);
     HttpClient http(client, order.host, order.port);
-    Serial.println("Connecting to firmware host...");
-    http.beginRequest();
-    http.get(order.url);
-    if (!order.token.isEmpty())
+    int status;
+    long size;
     {
-        http.sendHeader("Authentication", "Bearer " + order.token);
+        Turn turn;
+        Serial.println("Connecting to firmware host...");
+        http.beginRequest();
+        http.get(order.url);
+        if (!order.token.isEmpty())
+        {
+            http.sendHeader("Authentication", "Bearer " + order.token);
+        }
+        http.sendHeader("Accept", "application/octet-stream");
+        http.endRequest();
+        status = http.responseStatusCode();
+        size = status == 200 ? http.contentLength() : 0;
     }
-    http.sendHeader("Accept", "application/octet-stream");
-    http.endRequest();
 
     int code = 500;
     const char *error = nullptr;
-    const int status = http.responseStatusCode();
-    const long size = status == 200 ? http.contentLength() : 0;
     if (status != 200)
     {
         Utils::log(UTILS_LOG_TAG, StringFormat("OTA HTTP %d", status));
@@ -459,11 +432,6 @@ void OTAUpdate::download(const Order &order)
     {
         Update.abort();
     }
-    if (!keepsConnection)
-    {
-        Hyphen.hyConnect().resume();
-        line = Line::MAIN_LOOP;
-    }
     sayFailed(code, error);
     otaRunning = false;
 }
@@ -486,6 +454,8 @@ const char *OTAUpdate::receive(Client &client, uint32_t size, const Order &order
     Download next;
     do
     {
+        coreDelay(BETWEEN_TURNS_MS);
+        Turn turn;
         // An update that makes progress keeps the board alive. One that hangs stops
         // here, and if even that fails the hardware watchdog resets the board.
         Watchdog.heartbeat();
@@ -494,7 +464,6 @@ const char *OTAUpdate::receive(Client &client, uint32_t size, const Order &order
         next = hyphen::ota::nextStep(received, size, connected, waiting, millis() - lastRead, SILENT_MS);
         if (next == Download::WAIT)
         {
-            coreDelay(1);
             continue;
         }
         if (next != Download::READ)
@@ -505,7 +474,6 @@ const char *OTAUpdate::receive(Client &client, uint32_t size, const Order &order
         const size_t length = client.readBytes(buff, want);
         if (length == 0)
         {
-            coreDelay(1);
             continue;
         }
         if (Update.write(buff, length) != length)
@@ -520,10 +488,7 @@ const char *OTAUpdate::receive(Client &client, uint32_t size, const Order &order
         {
             lastProgress = received;
             Utils::log(UTILS_LOG_TAG, StringFormat("… %u/%u bytes\n", (unsigned)received, (unsigned)size));
-            if (line == Line::MAIN_LOOP)
-            {
-                sayProgress((uint64_t)received * 100 / size);
-            }
+            sayProgress((uint64_t)received * 100 / size);
         }
     } while (true);
 
@@ -549,6 +514,7 @@ const char *OTAUpdate::receive(Client &client, uint32_t size, const Order &order
     {
         return "The file is not the signed one";
     }
+    Turn turn; // it reads the whole file again
     if (!Update.end())
     {
         Utils::log(UTILS_LOG_TAG, Update.errorString());
@@ -572,18 +538,16 @@ void OTAUpdate::finish(const Order &order)
         written.address = next->address;
         Persist.put(PARTITION_KEY, written);
     }
-    if (line == Line::MAIN_LOOP)
-    {
-        say("{\"status\":\"rebooting\"}");
-        waitFor([this]()
-                {
-                    xSemaphoreTake(messagesLock, portMAX_DELAY);
-                    const bool sent = messages.empty();
-                    xSemaphoreGive(messagesLock);
-                    return sent; },
-                SEND_WAIT_MS);
-    }
+    say("{\"status\":\"rebooting\"}");
+    waitFor([this]()
+            {
+                xSemaphoreTake(messagesLock, portMAX_DELAY);
+                const bool sent = messages.empty();
+                xSemaphoreGive(messagesLock);
+                return sent; },
+            SEND_WAIT_MS);
     coreDelay(1000);
+    Turn turn(LAST_TURN_MS);
     Hyphen.reset();
 }
 
@@ -665,12 +629,3 @@ bool OTAUpdate::isAllowedHost(const char *host)
 #endif
 }
 
-bool OTAUpdate::maintainConnection()
-{
-    return otaRunning && Hyphen.hyConnect().getConnectionClass() == ConnectionClass::WIFI;
-}
-
-bool OTAUpdate::updating()
-{
-    return otaRunning;
-}
