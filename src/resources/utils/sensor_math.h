@@ -94,5 +94,41 @@ inline bool sdi12ReplyOk(const char *reply, char address) {
   return false;  // cut off before the line end
 }
 
+// How many values an SDI-12 reply has. Each starts with its sign.
+inline size_t sdi12Values(const char *reply) {
+  size_t values = 0;
+  for (; reply != nullptr && *reply != '\0' && *reply != '\r' && *reply != '\n'; reply++) {
+    if (*reply == '+' || *reply == '-') {
+      values++;
+    }
+  }
+  return values;
+}
+
+// A character that gets lost on the wire can take the start of a value with it. Such a
+// reply still looks complete, but all values behind that place move up by one, and a
+// temperature is taken for the humidity. So a reply counts when it has as many values as
+// usual. When two in a row have another number, it is the sensor that is another one.
+class ValueCount {
+ public:
+  // expected: for the first reply, when nothing is known about the sensor yet
+  bool right(size_t count, size_t expected) {
+    if (usual_ == 0) {
+      usual_ = expected;
+    }
+    const bool twice = count == last_;
+    last_ = count;
+    if (count == 0 || (count != usual_ && !twice)) {
+      return false;
+    }
+    usual_ = count;
+    return true;
+  }
+
+ private:
+  size_t usual_ = 0;
+  size_t last_ = 0;
+};
+
 }  // namespace sensor
 }  // namespace hyphen

@@ -1,5 +1,4 @@
 #include "sdi-12.h"
-#include "resources/utils/sensor_math.h"
 
 /**
  * @description
@@ -323,7 +322,8 @@ void SDI12Device::readWire()
     {
         String response = getWire(getCmd());
         Utils::log("SDI12_RESPONSE", response);
-        if (hyphen::sensor::sdi12ReplyOk(response.c_str(), addressChar()))
+        if (hyphen::sensor::sdi12ReplyOk(response.c_str(), addressChar()) &&
+            valueCount.right(hyphen::sensor::sdi12Values(response.c_str()), getElements()->getTotalSize()))
         {
             return parseSerial(response);
         }

@@ -8,6 +8,7 @@
 #include "resources/bootstrap/bootstrap.h"
 #include "resources/processors/LocalProcessor.h"
 #include "resources/utils/utils.h"
+#include "resources/utils/sensor_math.h"
 #include <stdint.h>
 
 #define SINGLE_SAMPLE true
@@ -154,6 +155,7 @@ protected:
     const u_int8_t READ_FAILOVER_ATTEMPTS = 10;
     static const u_int8_t REPLY_ATTEMPTS = 3;
     char addressChar();
+    hyphen::sensor::ValueCount valueCount;
     u_int8_t readAttempts = 0;
     void parseSerial(String ourReading);
     bool readyRead = false;

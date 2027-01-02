@@ -114,6 +114,43 @@ void test_sdi12_bad_replies() {
   TEST_ASSERT_FALSE(sensor::sdi12ReplyOk("+22.1\r\n", '0'));      // tail of a late reply
 }
 
+// What a weather sensor says, and the same with "+9" lost in the middle: 2.12 and 99.98 run
+// into one, and everything behind them is one place too early.
+static const char *const WEATHER =
+    "0+0+0.000+0+0+0.03+307.0+0.06+24.1+2.12+99.98+0.702+24.6+87.1+80.9+0+0.02-0.03\r\n";
+static const char *const SHIFTED =
+    "0+0+0.000+0+0+0.03+307.0+0.06+24.1+2.129.98+0.702+24.6+87.1+80.9+0+0.02-0.03\r\n";
+
+void test_sdi12_counts_values() {
+  TEST_ASSERT_EQUAL(17, sensor::sdi12Values(WEATHER));
+  TEST_ASSERT_EQUAL(16, sensor::sdi12Values(SHIFTED));
+  TEST_ASSERT_EQUAL(2, sensor::sdi12Values("3-12.5+4\r\n+1"));
+  TEST_ASSERT_EQUAL(0, sensor::sdi12Values("0\r\n"));
+  TEST_ASSERT_EQUAL(0, sensor::sdi12Values(nullptr));
+}
+
+void test_sdi12_shifted_reply_is_refused() {
+  TEST_ASSERT_TRUE(sensor::sdi12ReplyOk(SHIFTED, '0'));  // looks complete
+  sensor::ValueCount values;
+  TEST_ASSERT_FALSE(values.right(16, 17));  // also as the very first one
+  TEST_ASSERT_TRUE(values.right(17, 17));
+  TEST_ASSERT_FALSE(values.right(16, 17));
+  TEST_ASSERT_TRUE(values.right(17, 17));
+  TEST_ASSERT_FALSE(values.right(18, 17));
+  TEST_ASSERT_FALSE(values.right(16, 17));
+  TEST_ASSERT_FALSE(values.right(0, 17));
+  TEST_ASSERT_FALSE(values.right(0, 17));  // none at all never counts
+}
+
+void test_sdi12_another_sensor_is_taken_the_second_time() {
+  sensor::ValueCount values;
+  TEST_ASSERT_FALSE(values.right(3, 4));
+  TEST_ASSERT_TRUE(values.right(3, 4));
+  TEST_ASSERT_TRUE(values.right(3, 4));  // usual from now on
+  TEST_ASSERT_FALSE(values.right(2, 4));
+  TEST_ASSERT_TRUE(values.right(3, 4));
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_update_without_progress_is_abandoned);
@@ -131,5 +168,8 @@ int main(int, char **) {
   RUN_TEST(test_flow_volume_uses_real_time);
   RUN_TEST(test_sdi12_good_replies);
   RUN_TEST(test_sdi12_bad_replies);
+  RUN_TEST(test_sdi12_counts_values);
+  RUN_TEST(test_sdi12_shifted_reply_is_refused);
+  RUN_TEST(test_sdi12_another_sensor_is_taken_the_second_time);
   return UNITY_END();
 }
