@@ -141,6 +141,21 @@ The heartbeat says in `sys.apn` which APN the modem gets, also while the board i
 What counts is what was changed last. An APN that was set on the board stays through updates, until
 the board is flashed with another one than the time before.
 
+### Where it is
+
+`getPosition` looks for the place of the board with the GPS of its modem, and answers at once: `1` it
+is looking, `-1` it has no modem or is set to WiFi only, `-2` it is taking new firmware. It looks for up to 3 minutes,
+next to the connection and the readings, also when the board is online over WiFi. Then it switches GPS
+off again and sends a heartbeat. That one and every heartbeat until the next restart say how it went:
+
+```json
+{"sys": {"gps": {"at": 1798848212, "lat": 1.234567, "lng": 2.345678, "alt": 149, "sat": 23, "hdop": 0.6}}}
+```
+
+`alt` is its elevation in metres above the sea. Trust it only with 16 satellites or more: indoors it can be off by
+50 metres, whatever `hdop` says. Command Center leaves it out then. When it found nothing it says `{"at": 1798848212, "found": false}`. GPS
+needs its own antenna in the GNSS socket of the modem, and a view of the sky.
+
 ### The finished firmware
 
 That one firmware for all boards is `platformio.firmware.ini`. GitHub builds it, a person approves

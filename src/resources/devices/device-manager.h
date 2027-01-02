@@ -52,6 +52,7 @@ private:
     // PayloadStore storage;
     OTAUpdate ota;
     SettingsChange settingsChange;
+    PositionFinder position;
     // New firmware or new settings have to reach the server first. A restart would undo them.
     bool onTrial() const { return ota.trialRunning() || settingsChange.running(); }
     bool publishBusy = false;
@@ -151,6 +152,7 @@ private:
     bool messagePack = false;
     int changeSettings(String value);
     int setApn(String value);
+    int getPosition(String value);
     int setSimPin(String value);
     bool recommendReboot(unsigned int);
     bool recommendRadioSilence(unsigned int);

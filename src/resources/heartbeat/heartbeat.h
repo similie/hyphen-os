@@ -1,6 +1,7 @@
 #include "Hyphen.h"
 #include "string.h"
 #include "version.h"
+#include "system/position-finder.h"
 #ifndef heartbeat_h
 #define heartbeat_h
 
@@ -21,7 +22,7 @@ private:
 public:
     ~HeartBeat();
     HeartBeat(String deviceID);
-    String pump();
+    String pump(const PositionFinder &position);
 };
 
 #endif

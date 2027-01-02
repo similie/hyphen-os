@@ -314,6 +314,11 @@ void DeviceManager::loop()
     {
         boots.setHeartbeatTimer(true); // it says how the change went
     }
+    position.loop();
+    if (position.hasNews())
+    {
+        boots.setHeartbeatTimer(true); // it says where the board is
+    }
     process();
     boots.timers();
     processor->loop();
@@ -507,7 +512,7 @@ void DeviceManager::heartbeat()
     {
         return;
     }
-    String artery = blood->pump();
+    String artery = blood->pump(position);
     Utils::log("SENDING_HEARTBEAT", artery);
     processor->compressPublish(processor->getHeartbeatTopic(), Utils::storage.sanitize(artery.c_str()));
 }
@@ -1039,6 +1044,7 @@ void DeviceManager::setCloudFunctions()
     Hyphen.function("showDevices", &DeviceManager::showDevices, this);
     Hyphen.function("clearAllDevices", &DeviceManager::clearAllDevices, this);
     Hyphen.function("setApn", &DeviceManager::setApn, this);
+    Hyphen.function("getPosition", &DeviceManager::getPosition, this);
     Hyphen.function("setSimPin", &DeviceManager::setSimPin, this);
     Hyphen.function("setWifi", &DeviceManager::setWifi, this);
     messagePack = Hyphen.packs();
@@ -1093,6 +1099,11 @@ int DeviceManager::changeSettings(String value)
 int DeviceManager::setApn(String value)
 {
     return settingsChange.onValue("apn", value, ota.updating() || ota.trialRunning());
+}
+// Looks for the place of the board and sends it with the next heartbeat.
+int DeviceManager::getPosition(String)
+{
+    return position.start(ota.updating());
 }
 int DeviceManager::setSimPin(String value)
 {

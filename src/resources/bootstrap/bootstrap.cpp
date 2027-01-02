@@ -166,10 +166,6 @@ void Bootstrap::printMem()
     int delta = (int)freememLast - (int)freemem;
     char buffer[60];
 
-    // GPSData location = Hyphen.getLocation();
-    // sprintf(buffer, "lat: %f, lon: %f", location.lat, location.lon);
-    // Utils::log("LOCATION", String(buffer));
-
     sprintf(buffer, "total %lu, current %lu, last %lu, delta %d", ESP.getHeapSize(), freemem, freememLast, delta);
     Utils::log("MEMORY CHANGE", String(buffer));
     freememLast = freemem;

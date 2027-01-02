@@ -104,7 +104,7 @@ void HeartBeat::setNetwordDeets(JsonObject &writer)
     writer["dns2"] = info.dns2.toString();
 }
 
-String HeartBeat::pump()
+String HeartBeat::pump(const PositionFinder &position)
 {
     // memset(buf, 0, sizeof(buf));
     JsonDocument doc;
@@ -122,6 +122,7 @@ String HeartBeat::pump()
     setPowerDeets(pwrDetails);
     JsonObject sysDetails = doc["sys"].to<JsonObject>();
     setSystemDeets(sysDetails);
+    position.write(sysDetails);
 
     String pump;
     serializeJson(doc, pump);
