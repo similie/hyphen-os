@@ -153,9 +153,11 @@ off again and sends a heartbeat. That one and every heartbeat until the next res
 ```
 
 `alt` is its elevation in metres above the sea. Trust it only with 16 satellites or more: indoors it can be off by
-50 metres, whatever `hdop` says. Command Center leaves it out then. Under the open sky it is a rough value too: five searches
+50 metres, whatever `hdop` says. Command Center only uses it then when somebody accepts it. Under the open sky it is a rough value too: five searches
 at one place gave 143 to 162 metres. Where that matters, measure the elevation another way and type it in. When the board found nothing it says
 `{"at": 1798848212, "found": false}`. GPS needs its own antenna in the GNSS socket of the modem, and a view of the sky.
+Mind which side is up: the ceramic one, often white with a small bump in the middle. The metal side shields it. In the
+same closed enclosure one board heard 13 and 14 satellites with the metal side up, and 17 later with the ceramic side up.
 
 ### The finished firmware
 
