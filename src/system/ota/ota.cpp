@@ -1,5 +1,4 @@
 #include "system/ota.h"
-#include "resources/utils/ota_policy.h"
 #include "system/firmware-signature.h"
 #include "version.h"
 #include <esp_ota_ops.h>
@@ -7,6 +6,9 @@
 static const char *const SOFTWARE = "hyphen-os";
 
 static const uint32_t SEND_WAIT_MS = 5000;
+// Longest time for the encrypted greeting. Nothing is measured meanwhile, and after that it
+// tries again. Slow networks need most of it.
+static const unsigned long HANDSHAKE_S = 60;
 static const uint32_t SILENT_MS = 30000;
 // The update's task comes before the main loop, and would take the next turn as well if it
 // didn't wait for a moment.
@@ -14,6 +16,13 @@ static const uint32_t BETWEEN_TURNS_MS = 2;
 // Longest time for a reading that is on its way when the board is about to restart
 static const uint32_t LAST_TURN_MS = 30000;
 static const size_t MAX_MESSAGES = 8;
+// A connection that brought this much before it broke off is worth a new try soon.
+static const uint32_t WORTH_IT = 16 * 1024;
+// How often in a row it may fail as long as not one byte of the file has arrived
+static const uint32_t MAX_WITHOUT_ANYTHING = 5;
+// How often the file may start from its first byte again, because the server can't send
+// the rest. Somebody pays for the bytes.
+static const uint8_t MAX_STARTED_OVER = 3;
 
 volatile bool OTAUpdate::otaRunning = false;
 
@@ -104,7 +113,8 @@ void OTAUpdate::reportLastUpdate()
 bool OTAUpdate::stalled()
 {
     return otaRunning && hyphen::ota::stalled(otaStartedMs, otaProgressMs, millis(),
-                                              HYPHEN_OTA_NO_PROGRESS_MS, HYPHEN_OTA_TOTAL_MS);
+                                              // it gives up by itself before that
+                                              HYPHEN_OTA_NO_PROGRESS_MS, HYPHEN_OTA_TOTAL_MS + HYPHEN_OTA_NO_PROGRESS_MS);
 }
 
 void OTAUpdate::loop()
@@ -172,6 +182,7 @@ Client &OTAUpdate::getClient(uint16_t port)
     if (port == 443)
     {
         SecureClient &c = Hyphen.hyConnect().newSecureClient();
+        c.setHandshakeTimeout(HANDSHAKE_S);
         c.setCACert(DeviceSecurity::getCaCertificate());
         return c;
     }
@@ -192,17 +203,27 @@ void OTAUpdate::say(const String &message)
     xSemaphoreGive(messagesLock);
 }
 
-// Only the newest one matters.
-void OTAUpdate::sayProgress(int percent)
+// For those where only the newest one matters.
+void OTAUpdate::sayLatest(const char *status, const String &more)
 {
-    static const char *const START = "{\"status\":\"progress\"";
+    const String start = String("{\"status\":\"") + status + "\"";
     xSemaphoreTake(messagesLock, portMAX_DELAY);
-    if (!messages.empty() && messages.back().startsWith(START))
+    if (!messages.empty() && messages.back().startsWith(start))
     {
         messages.pop_back();
     }
     xSemaphoreGive(messagesLock);
-    say(String(START) + ", \"progress\":" + String(percent) + "}");
+    say(start + more + "}");
+}
+
+void OTAUpdate::sayProgress(int percent)
+{
+    sayLatest("progress", ", \"progress\":" + String(percent));
+}
+
+void OTAUpdate::sayWaiting(int percent, const char *why)
+{
+    sayLatest("waiting", ", \"progress\":" + String(percent) + ",\"error\":\"" + why + "\"");
 }
 
 void OTAUpdate::sayFailed(int code, const char *error)
@@ -372,87 +393,214 @@ void OTAUpdate::download(const Order &order)
     otaProgressMs = otaStartedMs;
     otaRunning = true;
 
-    Client &client = getClient(order.port);
-    HttpClient http(client, order.host, order.port);
-    int status;
-    long size;
+    FirmwareWriter::Problem problem;
+    bool all;
+    {
+        Job job(order);
+        all = getAll(job);
+        if (all)
+        {
+            Turn turn; // it reads the whole file again
+            job.problem = job.file.finish();
+        }
+        problem = job.problem;
+    }
+    if (all && !problem)
+    {
+        return finish(order);
+    }
+    if (problem)
+    {
+        sayFailed(problem.code, problem.text);
+    }
+    otaRunning = false;
+}
+
+// Fetches the file in as many parts as the connection makes of it. False when it is given
+// up, with the problem, or without one when a newer order came meanwhile.
+bool OTAUpdate::getAll(Job &job)
+{
+    uint32_t failed = 0; // tries in a row
+    bool anything = false;
+    for (;;)
+    {
+        job.arrived = 0;
+        const Fetched fetched = fetch(job);
+        if (fetched != Fetched::BROKE_OFF)
+        {
+            return fetched == Fetched::ALL;
+        }
+        anything = anything || job.arrived > 0;
+        failed = job.arrived >= WORTH_IT ? 1 : failed + 1;
+        if (!anything && failed >= MAX_WITHOUT_ANYTHING)
+        {
+            return false; // the address is wrong, rather than the connection bad
+        }
+        const uint32_t pause = hyphen::ota::waitBeforeTry(failed);
+        Utils::log(UTILS_LOG_TAG, StringFormat("%s, %u/%u bytes so far. Trying again in %u s", job.problem.text,
+                                               (unsigned)job.file.received(), (unsigned)job.file.size(),
+                                               (unsigned)(pause / 1000)));
+        sayWaiting(job.file.percent(), job.problem.text);
+        if (waitForConnection(pause))
+        {
+            continue;
+        }
+        if (updateReady)
+        {
+            Utils::log(UTILS_LOG_TAG, "A newer order came, this one is dropped");
+            job.problem = {};
+        }
+        else
+        {
+            job.problem = {504, "The update took too long"};
+        }
+        return false;
+    }
+}
+
+// False when waiting is no use any more.
+bool OTAUpdate::waitForConnection(uint32_t atLeastMs)
+{
+    const uint32_t started = millis();
+    bool there = false;
+    otaWaiting = true;
+    while (!there && !updateReady && !tookTooLong())
+    {
+        coreDelay(250);
+        otaProgressMs = millis();
+        if (otaProgressMs - started >= atLeastMs)
+        {
+            Turn turn;
+            // Without the server the download can't work either, and each try takes the
+            // turn away from the readings.
+            there = Hyphen.connected();
+        }
+    }
+    otaWaiting = false;
+    return there;
+}
+
+// One connection: the whole file, or the rest of it.
+OTAUpdate::Fetched OTAUpdate::fetch(Job &job)
+{
+    using hyphen::ota::Answer;
+    FirmwareWriter &file = job.file;
+    Client *client;
+    {
+        Turn turn;
+        client = &getClient(job.order.port); // after a break it may be another one
+    }
+    hyphen::ota::AnswerHead head;
+    Fetched fetched = Fetched::BROKE_OFF;
+    job.problem = {504, "The server can't be reached"};
+    if (ask(*client, job.order, file.received(), head))
+    {
+        const int status = head.status();
+        Utils::log(UTILS_LOG_TAG, StringFormat("The server answered %d, %u bytes", status, (unsigned)head.length()));
+        switch (hyphen::ota::judgeAnswer(head, file.received(), file.size()))
+        {
+        case Answer::WHOLE:
+            if (file.received() > 0 && ++job.startedOver > MAX_STARTED_OVER)
+            {
+                job.problem = {500, "The server can't send the rest of the file"};
+                fetched = Fetched::FAILED;
+                break;
+            }
+            job.problem = file.begin(head.length());
+            fetched = job.problem ? Fetched::FAILED : receive(*client, job);
+            break;
+        case Answer::REST:
+            sayProgress(file.percent());
+            fetched = receive(*client, job);
+            break;
+        case Answer::START_OVER:
+            job.problem = {500, "The server can't send the rest of the file"};
+            file.forget();
+            if (++job.startedOver > MAX_STARTED_OVER)
+            {
+                fetched = Fetched::FAILED;
+            }
+            break;
+        case Answer::LATER:
+            job.problem = head.complete() ? FirmwareWriter::Problem(status, "The server is busy")
+                                          : FirmwareWriter::Problem(504, "The server didn't answer");
+            break;
+        case Answer::NEVER:
+            job.problem = {status, status == 401 || status == 403 ? "The key for the download is not valid any more"
+                                                                  : "The server doesn't have the file"};
+            fetched = Fetched::FAILED;
+            break;
+        }
+    }
+    Turn turn;
+    client->stop();
+    return fetched;
+}
+
+// Sends the request and reads the head of the answer. False when nobody could be reached.
+bool OTAUpdate::ask(Client &client, const Order &order, uint32_t from, hyphen::ota::AnswerHead &head)
+{
     {
         Turn turn;
         Serial.println("Connecting to firmware host...");
+        HttpClient http(client, order.host, order.port);
         http.beginRequest();
-        http.get(order.url);
+        if (http.get(order.url) != HTTP_SUCCESS)
+        {
+            return false;
+        }
         if (!order.token.isEmpty())
         {
             http.sendHeader("Authentication", "Bearer " + order.token);
         }
         http.sendHeader("Accept", "application/octet-stream");
+        if (from > 0)
+        {
+            http.sendHeader("Range", "bytes=" + String(from) + "-");
+        }
         http.endRequest();
-        status = http.responseStatusCode();
-        size = status == 200 ? http.contentLength() : 0;
     }
-
-    int code = 500;
-    const char *error = nullptr;
-    if (status != 200)
+    uint32_t lastRead = millis();
+    while (head.reading())
     {
-        Utils::log(UTILS_LOG_TAG, StringFormat("OTA HTTP %d", status));
-        code = 404;
-        error = "Host Not found";
+        coreDelay(BETWEEN_TURNS_MS);
+        Turn turn;
+        const bool connected = client.connected();
+        int waiting = client.available();
+        if (waiting <= 0)
+        {
+            if (!connected || millis() - lastRead > SILENT_MS)
+            {
+                break;
+            }
+            continue;
+        }
+        lastRead = millis();
+        for (; waiting > 0 && head.reading(); waiting--)
+        {
+            const int c = client.read();
+            if (c < 0)
+            {
+                break;
+            }
+            head.take((char)c);
+        }
     }
-    else if (size <= 0)
-    {
-        code = 411;
-        error = "Content Length Required";
-    }
-    else if (order.isSigned && (uint32_t)size != order.file.size)
-    {
-        code = 403;
-        error = "The file has another size than the signed one";
-    }
-    else if (!Update.begin(size))
-    {
-        code = 507;
-        error = "Insufficient Storage";
-    }
-    else
-    {
-        error = receive(client, size, order);
-    }
-    http.stop();
-    if (client.connected())
-    {
-        client.stop();
-    }
-    if (error == nullptr)
-    {
-        return finish(order);
-    }
-
-    if (Update.isRunning())
-    {
-        Update.abort();
-    }
-    sayFailed(code, error);
-    otaRunning = false;
+    return true;
 }
 
-// Writes the file into the free slot while it arrives. Returns what went wrong, or nullptr
-// when the new firmware is complete, is the right one and will be started next.
-const char *OTAUpdate::receive(Client &client, uint32_t size, const Order &order)
+// Writes what arrives until the file is complete or the connection breaks off.
+OTAUpdate::Fetched OTAUpdate::receive(Client &client, Job &job)
 {
     using hyphen::ota::Download;
-    Utils::log(UTILS_LOG_TAG, StringFormat("⬇️ Starting OTA (%u bytes)\n", (unsigned)size));
+    FirmwareWriter &file = job.file;
+    const unsigned size = file.size();
+    Utils::log(UTILS_LOG_TAG, StringFormat("⬇️ Receiving from %u on, %u bytes altogether\n", (unsigned)file.received(), size));
     const size_t BUFF_SIZE = 2920;
     uint8_t buff[BUFF_SIZE];
-    uint32_t received = 0;
-    uint32_t lastProgress = 0;
+    uint32_t lastProgress = file.received();
     uint32_t lastRead = millis();
-    mbedtls_sha256_context sha;
-    mbedtls_sha256_init(&sha);
-    mbedtls_sha256_starts_ret(&sha, 0);
-
-    Download next;
-    do
+    for (;;)
     {
         coreDelay(BETWEEN_TURNS_MS);
         Turn turn;
@@ -461,66 +609,49 @@ const char *OTAUpdate::receive(Client &client, uint32_t size, const Order &order
         Watchdog.heartbeat();
         const bool connected = client.connected();
         const int waiting = client.available();
-        next = hyphen::ota::nextStep(received, size, connected, waiting, millis() - lastRead, SILENT_MS);
-        if (next == Download::WAIT)
+        switch (hyphen::ota::nextStep(file.received(), size, connected, waiting, millis() - lastRead, SILENT_MS))
         {
+        case Download::WAIT:
             continue;
-        }
-        if (next != Download::READ)
-        {
+        case Download::COMPLETE:
+            Utils::log(UTILS_LOG_TAG, StringFormat("⬇️ All %u bytes are here", size));
+            job.problem = {};
+            return Fetched::ALL;
+        case Download::LOST:
+            job.problem = {504, "The connection was lost during the download"};
+            return Fetched::BROKE_OFF;
+        case Download::SILENT:
+            job.problem = {504, "No data for 30 seconds"};
+            return Fetched::BROKE_OFF;
+        case Download::READ:
             break;
         }
-        const size_t want = std::min({(size_t)waiting, BUFF_SIZE, (size_t)(size - received)});
+        if (tookTooLong())
+        {
+            job.problem = {504, "The update took too long"};
+            return Fetched::BROKE_OFF;
+        }
+        const size_t want = std::min({(size_t)waiting, BUFF_SIZE, (size_t)(size - file.received())});
         const size_t length = client.readBytes(buff, want);
         if (length == 0)
         {
             continue;
         }
-        if (Update.write(buff, length) != length)
+        job.problem = file.write(buff, length);
+        if (job.problem)
         {
-            break; // Update knows what was wrong, see below
+            return Fetched::FAILED;
         }
-        mbedtls_sha256_update_ret(&sha, buff, length);
-        received += length;
+        job.arrived += length;
         lastRead = millis();
         otaProgressMs = lastRead;
-        if (received - lastProgress >= (64 * 1024))
+        if (file.received() - lastProgress >= (64 * 1024))
         {
-            lastProgress = received;
-            Utils::log(UTILS_LOG_TAG, StringFormat("… %u/%u bytes\n", (unsigned)received, (unsigned)size));
-            sayProgress((uint64_t)received * 100 / size);
+            lastProgress = file.received();
+            Utils::log(UTILS_LOG_TAG, StringFormat("… %u/%u bytes\n", (unsigned)lastProgress, size));
+            sayProgress(file.percent());
         }
-    } while (true);
-
-    uint8_t hash[32];
-    mbedtls_sha256_finish_ret(&sha, hash);
-    mbedtls_sha256_free(&sha);
-    Utils::log(UTILS_LOG_TAG, StringFormat("⬇️ OTA download over, %u/%u bytes", (unsigned)received, (unsigned)size));
-    if (next == Download::LOST)
-    {
-        return "The connection was lost during the download";
     }
-    if (next == Download::SILENT)
-    {
-        return "No data for 30 seconds";
-    }
-    if (Update.hasError())
-    {
-        Utils::log(UTILS_LOG_TAG, Update.errorString());
-        return "Writing the file failed";
-    }
-    // Until Update.end() the chip can't start the new file.
-    if (order.isSigned && memcmp(hash, order.file.sha256, sizeof(hash)) != 0)
-    {
-        return "The file is not the signed one";
-    }
-    Turn turn; // it reads the whole file again
-    if (!Update.end())
-    {
-        Utils::log(UTILS_LOG_TAG, Update.errorString());
-        return "Update Failed";
-    }
-    return nullptr;
 }
 
 // The new firmware is in place.

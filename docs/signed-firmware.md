@@ -15,7 +15,7 @@ You don't need any of this to build HyphenOS for your own boards. An own build w
 An order to update always has to be signed with the key of the board, as before. For a signed file it also says which file it is, and the board checks, in this order:
 
 1. **Before the download:** is this text signed with one of the keys in `include/system/firmware-keys.h`? Is it HyphenOS, for this kind of board? Does the board have its record?
-2. **After the download:** are the size and the SHA-256 the signed ones? Until then the chip can't start the new file.
+2. **After the download:** are the size and the SHA-256 the signed ones? Always over the whole file, also when it came in several parts. Until then the chip can't start the new file.
 3. **After the restart:** as with every update, the new firmware is on trial. When it can't reach the server within an hour, the board goes back to the one before.
 
 When one of these fails, the board says why and goes on with the firmware it has. An older version is taken if it is signed, so that you can go back.

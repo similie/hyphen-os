@@ -307,6 +307,10 @@ void DeviceManager::loop()
         ota.whileUpdating();
         processor->loop();
         measure(); // all the rest waits: it restarts the board, or needs the modem or the memory
+        if (rebootEvent && ota.waiting())
+        {
+            process(); // somebody asked for it, and waiting can take long
+        }
         return;
     }
 

@@ -169,8 +169,16 @@ flash. What would get in the way of the download waits until it is over: restart
 radio off to save power, the heartbeat, GPS, Bluetooth and pictures of an IP camera. This needs
 HyphenConnect 1.5.0 or later.
 
-When the download breaks off, the board says why and goes on with the firmware it has. The next
-update starts from the beginning.
+When the connection breaks off, the board says `{"status":"waiting","progress":43,"error":"..."}` and
+tries again after 5, 15 and 30 seconds, and then every minute while it is in touch with the server. It
+asks the web server for the rest only (`Range: bytes=991852-`). A server that doesn't know this
+sends the whole file, and the board starts from the beginning, three times at most. The checksum is
+still checked over the whole file, so parts that don't belong together are never started. While the
+board waits it takes a restart or a newer order, which replaces the one that waits.
+
+It gives up after one hour (`HYPHEN_OTA_TOTAL_MS`), when the server refuses the file, or after five tries
+without a single byte of it. Then it goes on with the firmware it has. A restart in the middle
+also starts the next update from the beginning.
 
 ### The finished firmware
 

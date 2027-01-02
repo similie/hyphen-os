@@ -1,5 +1,5 @@
 #ifndef BUILD_VERSION
-#define BUILD_VERSION "0.2.1"
+#define BUILD_VERSION "0.2.2"
 #endif
 
 // The kind of board that a finished firmware is built for: which chip, modem and pins.

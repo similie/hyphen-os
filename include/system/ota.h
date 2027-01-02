@@ -6,13 +6,13 @@
 #include <PubSubClient.h>
 #include <ArduinoHttpClient.h>
 #include <mbedtls/pk.h>
-#include <mbedtls/sha256.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/x509_crt.h>
 #include "resources/utils/utils.h"
-#include <Update.h>
 #include "Hyphen.h"
 #include "system/device-security.h"
+#include "system/firmware-writer.h"
+#include "resources/utils/ota_policy.h"
 #include "resources/utils/signed_firmware.h"
 #include <freertos/semphr.h>
 #include <functional>
@@ -25,11 +25,12 @@
  */
 #define BUILD_ID_MAX_LEN 64
 
-// Give up on an update that makes no progress for this long...
+// An update that hangs for this long restarts the board. Waiting for the connection to
+// come back is no hanging.
 #ifndef HYPHEN_OTA_NO_PROGRESS_MS
 #define HYPHEN_OTA_NO_PROGRESS_MS 300000UL // 5 min
 #endif
-// ...or takes this long altogether.
+// Give up on an update that takes this long altogether.
 #ifndef HYPHEN_OTA_TOTAL_MS
 #define HYPHEN_OTA_TOTAL_MS 3600000UL // 1 h
 #endif
@@ -222,6 +223,8 @@ public:
     Ticker tick;
     // Also for devices that would use the same connection as the download.
     static bool updating() { return otaRunning; }
+    // The connection broke off, and the update will try again. It uses nothing meanwhile.
+    bool waiting() const { return otaRunning && otaWaiting; }
     bool isAllowedHost(const char *host);
     // True when a running update hangs. The main loop then restarts the device;
     // the old image is still the active one.
@@ -250,16 +253,40 @@ private:
     std::vector<String> messages;
     SemaphoreHandle_t messagesLock;
     void say(const String &message);
+    void sayLatest(const char *status, const String &more);
     void sayProgress(int percent);
+    void sayWaiting(int percent, const char *why);
     void sayFailed(int code, const char *error);
     bool sendMessages();
     bool waitFor(std::function<bool()> done, uint32_t timeoutMs);
     bool readOrder(Order &order);
     bool checkFile(JsonDocument &doc, Order &order);
+    enum class Fetched
+    {
+        ALL,
+        BROKE_OFF, // it can go on later
+        FAILED,
+    };
+    // One update, over as many connections as it needs
+    struct Job
+    {
+        const Order &order;
+        FirmwareWriter file;
+        FirmwareWriter::Problem problem; // the last one
+        uint32_t arrived = 0;            // bytes over the last connection
+        uint8_t startedOver = 0;         // from the first byte, though there was something
+        explicit Job(const Order &order) : order(order), file(order.isSigned ? &order.file : nullptr) {}
+    };
     void download(const Order &order);
-    const char *receive(Client &client, uint32_t size, const Order &order);
+    bool getAll(Job &job);
+    Fetched fetch(Job &job);
+    bool ask(Client &client, const Order &order, uint32_t from, hyphen::ota::AnswerHead &head);
+    Fetched receive(Client &client, Job &job);
+    bool waitForConnection(uint32_t atLeastMs);
+    bool tookTooLong() const { return millis() - otaStartedMs >= HYPHEN_OTA_TOTAL_MS; }
     void finish(const Order &order);
     static volatile bool otaRunning;
+    volatile bool otaWaiting = false;
     volatile uint32_t otaStartedMs = 0;
     volatile uint32_t otaProgressMs = 0;
     bool trialChecked = false; // image state read since boot
@@ -286,7 +313,7 @@ private:
     String receivedPayload = "";
     // String getCaCertificate(bool);
     // const char *getCaCertificate();
-    bool updateReady = false;
+    volatile bool updateReady = false;
     void parseDetailsAndSendUpdate();
     static void runUpdateCallback(OTAUpdate *);
     // SecureClient sslClient
