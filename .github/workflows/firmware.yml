@@ -4,7 +4,7 @@ name: firmware
 # include/version.h has none yet. How it is set up: docs/signed-firmware.md.
 #
 # The job that builds runs other people's code, so it gets no rights at all. The job that
-# signs runs nothing but tools/firmware/firmware.py and AWS's own tool, and it only starts
+# signs runs nothing but tools/firmware/firmware.py and AWS's command line, and it only starts
 # after a person has approved it (the environment "firmware").
 on:
   push:
@@ -97,16 +97,21 @@ jobs:
           name: built
           path: built
       - run: python3 tools/firmware/firmware.py text built
-      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
-        with:
-          role-to-assume: ${{ secrets.FIRMWARE_ROLE }}
-          aws-region: ${{ vars.FIRMWARE_REGION }}
-          mask-aws-account-id: true
+      # AWS's command line signs in with the token of this job, so it needs no other action.
       - name: Sign
+        env:
+          AWS_ROLE_ARN: ${{ secrets.FIRMWARE_ROLE }}
+          AWS_REGION: ${{ vars.FIRMWARE_REGION }}
+          AWS_WEB_IDENTITY_TOKEN_FILE: ${{ runner.temp }}/aws-token
         run: |
+          echo "::add-mask::$(cut -d: -f5 <<< "$AWS_ROLE_ARN")"
+          umask 077
+          curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -er .value > "$AWS_WEB_IDENTITY_TOKEN_FILE"
           aws kms sign --key-id alias/hyphen-firmware --signing-algorithm ECDSA_SHA_256 \
             --message-type RAW --message fileb://built/signed.txt \
             --query Signature --output text | base64 --decode > built/signature.bin
+          rm "$AWS_WEB_IDENTITY_TOKEN_FILE"
       - name: Check it with the keys that the boards trust, and pack it
         run: python3 tools/firmware/firmware.py pack built
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
